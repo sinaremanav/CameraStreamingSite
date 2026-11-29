@@ -806,3 +806,52 @@ body {
   display: flex;
   justify-content: flex-end;
 }
+
+/* Embedded Pure Camera Footage view within ESP32 Dashboard */
+body.is-embedded {
+  min-height: 100vh;
+  margin: 0;
+  padding: 0;
+  background-color: #000;
+  overflow: hidden;
+}
+
+body.is-embedded .top-nav,
+body.is-embedded .role-bar,
+body.is-embedded .camera-selector-panel,
+body.is-embedded .ai-inspection-bar,
+body.is-embedded .theater-controls-bar,
+body.is-embedded .recordings-drawer {
+  display: none !important;
+}
+
+body.is-embedded .app-container {
+  padding: 0;
+  margin: 0;
+  width: 100vw;
+  height: 100vh;
+  max-width: 100%;
+}
+
+body.is-embedded .view-panel {
+  padding: 0;
+  margin: 0;
+  height: 100%;
+}
+
+body.is-embedded .main-theater {
+  margin: 0;
+  padding: 0;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+body.is-embedded .video-wrapper.main-video-wrapper {
+  max-height: 100vh;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  border: none;
+}

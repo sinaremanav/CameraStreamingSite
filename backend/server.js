@@ -130,10 +130,11 @@ io.on('connection', (socket) => {
     }
   });
 
-  // HIGH-RELIABILITY PROTOCOL: WebSocket Direct Frame Streaming
+  // HIGH-RELIABILITY ZERO-LAG PROTOCOL: Volatile WebSocket Direct Frame Streaming
+  // volatile.emit drops outdated frames if network buffer is congested, preventing video lag buildup
   socket.on('video-frame', ({ feedId, frame }) => {
     if (!currentRoom) return;
-    socket.to(currentRoom).emit('video-frame', { feedId, frame });
+    socket.to(currentRoom).volatile.emit('video-frame', { feedId, frame });
   });
 
   // WebRTC Signaling
