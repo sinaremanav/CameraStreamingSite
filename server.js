@@ -21,7 +21,7 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 // In-memory room management
-// roomId -> { broadcasters: Map(socketId -> { label, feeds: [] }), viewers: Set(socketId) }
+// roomId -> { broadcasters: Map(socketId -> { socketId, label, feeds: [] }), viewers: Set(socketId) }
 const rooms = new Map();
 
 function getOrCreateRoom(roomId) {
@@ -34,7 +34,7 @@ function getOrCreateRoom(roomId) {
   return rooms.get(roomId);
 }
 
-// Health check endpoint (for Render / cloud pingers)
+// Health check endpoint
 app.get('/health', (req, res) => {
   res.json({
     status: 'online',
@@ -44,14 +44,14 @@ app.get('/health', (req, res) => {
   });
 });
 
-// Socket.io Real-Time Signaling
 io.on('connection', (socket) => {
   let currentRoom = null;
   let userRole = null;
 
+  console.log(`[Socket] New connection: ${socket.id}`);
+
   // Client joins a surveillance room
   socket.on('join-room', ({ roomId, role, password, clientInfo }, callback) => {
-    // Password check if configured
     if (ACCESS_PASSWORD && password !== ACCESS_PASSWORD) {
       if (typeof callback === 'function') {
         return callback({ success: false, error: 'Invalid room security password' });
@@ -59,29 +59,42 @@ io.on('connection', (socket) => {
       return;
     }
 
-    currentRoom = roomId || 'default-room';
+    currentRoom = roomId || 'main-hub';
     userRole = role; // 'broadcaster' or 'viewer'
 
     socket.join(currentRoom);
     const room = getOrCreateRoom(currentRoom);
 
     if (role === 'broadcaster') {
+      // Clean up viewer role if previously joined as viewer
+      room.viewers.delete(socket.id);
+
       room.broadcasters.set(socket.id, {
         socketId: socket.id,
         label: clientInfo?.label || 'Camera Host',
         feeds: clientInfo?.feeds || []
       });
 
-      // Notify viewers in the room about the new broadcaster
+      console.log(`[Room: ${currentRoom}] Broadcaster registered: ${socket.id} (${clientInfo?.feeds?.length || 0} feeds)`);
+
+      // Notify viewers in the room
       socket.to(currentRoom).emit('broadcaster-joined', {
         broadcasterId: socket.id,
         label: clientInfo?.label || 'Camera Host',
         feeds: clientInfo?.feeds || []
       });
+
+      if (typeof callback === 'function') {
+        callback({ success: true });
+      }
     } else {
+      // Role is viewer
+      room.broadcasters.delete(socket.id);
       room.viewers.add(socket.id);
 
-      // Send the newly joined viewer a list of all currently active feeds
+      console.log(`[Room: ${currentRoom}] Viewer joined: ${socket.id}`);
+
+      // Collect all active broadcaster feeds
       const activeBroadcasters = [];
       for (const [bId, bData] of room.broadcasters.entries()) {
         activeBroadcasters.push({
@@ -94,21 +107,17 @@ io.on('connection', (socket) => {
       if (typeof callback === 'function') {
         callback({ success: true, broadcasters: activeBroadcasters });
       }
-      return;
-    }
-
-    if (typeof callback === 'function') {
-      callback({ success: true });
     }
   });
 
-  // Broadcaster updates their active feeds (e.g., added/removed USB cameras)
+  // Broadcaster updates their active feeds
   socket.on('update-feeds', ({ feeds }) => {
     if (!currentRoom || userRole !== 'broadcaster') return;
     const room = rooms.get(currentRoom);
     if (room && room.broadcasters.has(socket.id)) {
       const bData = room.broadcasters.get(socket.id);
       bData.feeds = feeds;
+      console.log(`[Room: ${currentRoom}] Broadcaster ${socket.id} updated feeds count: ${feeds.length}`);
       socket.to(currentRoom).emit('broadcaster-updated', {
         broadcasterId: socket.id,
         label: bData.label,
@@ -117,16 +126,18 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Viewer requests a connection for a specific camera feed from a broadcaster
+  // Viewer requests a stream from broadcaster
   socket.on('request-feed', ({ broadcasterId, feedId }) => {
+    console.log(`[Signaling] Viewer ${socket.id} requested feed ${feedId} from ${broadcasterId}`);
     io.to(broadcasterId).emit('viewer-request-feed', {
       viewerId: socket.id,
       feedId: feedId
     });
   });
 
-  // WebRTC Signaling: Offer from Broadcaster -> Viewer
+  // WebRTC Offer
   socket.on('webrtc-offer', ({ targetId, feedId, sdp }) => {
+    console.log(`[Signaling] Offer from ${socket.id} to ${targetId} for feed ${feedId}`);
     io.to(targetId).emit('webrtc-offer', {
       senderId: socket.id,
       feedId,
@@ -134,8 +145,9 @@ io.on('connection', (socket) => {
     });
   });
 
-  // WebRTC Signaling: Answer from Viewer -> Broadcaster
+  // WebRTC Answer
   socket.on('webrtc-answer', ({ targetId, feedId, sdp }) => {
+    console.log(`[Signaling] Answer from ${socket.id} to ${targetId} for feed ${feedId}`);
     io.to(targetId).emit('webrtc-answer', {
       senderId: socket.id,
       feedId,
@@ -143,7 +155,7 @@ io.on('connection', (socket) => {
     });
   });
 
-  // WebRTC Signaling: ICE Candidate Exchange
+  // WebRTC ICE Candidate
   socket.on('ice-candidate', ({ targetId, feedId, candidate }) => {
     io.to(targetId).emit('ice-candidate', {
       senderId: socket.id,
@@ -154,6 +166,7 @@ io.on('connection', (socket) => {
 
   // Disconnection handler
   socket.on('disconnect', () => {
+    console.log(`[Socket] Disconnected: ${socket.id}`);
     if (!currentRoom) return;
     const room = rooms.get(currentRoom);
     if (!room) return;
@@ -165,13 +178,11 @@ io.on('connection', (socket) => {
       });
     } else if (userRole === 'viewer') {
       room.viewers.delete(socket.id);
-      // Notify broadcasters so they can close unused RTCPeerConnections
       socket.to(currentRoom).emit('viewer-left', {
         viewerId: socket.id
       });
     }
 
-    // Clean up empty room
     if (room.broadcasters.size === 0 && room.viewers.size === 0) {
       rooms.delete(currentRoom);
     }
@@ -180,7 +191,7 @@ io.on('connection', (socket) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`====================================================`);
-  console.log(` Surveillance Camera Streaming Server`);
+  console.log(` Surveillance Camera Streaming Server Ready`);
   console.log(` Local URL:    http://localhost:${PORT}`);
   console.log(` Port:         ${PORT}`);
   console.log(` Default Pass: ${ACCESS_PASSWORD}`);

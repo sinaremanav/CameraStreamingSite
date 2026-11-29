@@ -48,38 +48,68 @@
       </button>
     </div>
 
-    <!-- VIEWER SECTION -->
+    <!-- VIEWER SECTION (Single Active Camera Focus + Camera Selector) -->
     <section id="section-viewer" class="view-panel active-panel">
-      <div class="panel-header">
-        <div class="panel-title-group">
-          <h2>Remote Camera Feeds</h2>
-          <p class="subtitle">Live real-time monitoring across all active devices & USB cameras</p>
+      <!-- Camera Selection Carousel / Strip -->
+      <div class="camera-selector-panel">
+        <div class="selector-header">
+          <span class="selector-title">AVAILABLE CAMERAS:</span>
+          <span id="online-cameras-count" class="badge badge-info">0 Cameras Online</span>
+          <button id="btn-refresh-feeds" class="btn btn-secondary btn-sm" style="margin-left:auto;">🔄 Refresh Feeds</button>
         </div>
-        <div class="panel-controls">
-          <div class="layout-toggle">
-            <button class="btn-layout active" data-grid="auto">Auto Grid</button>
-            <button class="btn-layout" data-grid="1">1x1 Focus</button>
-            <button class="btn-layout" data-grid="2">2x2 Grid</button>
+        <div id="camera-channels-strip" class="channels-strip">
+          <!-- Dynamically populated camera selection buttons -->
+          <div class="channel-placeholder">No camera broadcasts found. Start broadcasting from another tab/device.</div>
+        </div>
+      </div>
+
+      <!-- Main Stage / Single Camera Display -->
+      <div id="viewer-main-theater" class="main-theater">
+        <div class="video-wrapper main-video-wrapper">
+          <video id="main-monitor-video" autoplay playsinline muted></video>
+          
+          <div class="video-overlay-top">
+            <span class="overlay-chip"><span class="live-dot"></span> <span id="overlay-live-status">LIVE STREAM</span></span>
+            <div id="main-rec-indicator" class="rec-indicator">
+              <span>● REC</span> <span id="main-rec-timer">00:00</span>
+            </div>
+            <span class="overlay-chip" id="main-camera-name-badge">No Camera Selected</span>
           </div>
-          <button id="btn-refresh-feeds" class="btn btn-secondary">🔄 Refresh Feeds</button>
+
+          <div class="video-overlay-bottom">
+            <span class="timestamp-watermark" id="main-timestamp-watermark">OMNICAM CCTV</span>
+            <span class="overlay-chip" id="webrtc-health-badge">Awaiting Feed</span>
+          </div>
+
+          <!-- Video Waiting / Loading Splash -->
+          <div id="video-connecting-overlay" class="connecting-overlay">
+            <div class="spinner"></div>
+            <p id="connecting-overlay-text">Select an active camera above to view live footage</p>
+          </div>
         </div>
-      </div>
 
-      <!-- Video Stream Grid -->
-      <div id="viewer-streams-grid" class="streams-grid grid-auto">
-        <!-- Dynamic camera feed cards inserted here -->
-      </div>
-
-      <!-- Empty State -->
-      <div id="viewer-empty-state" class="empty-state">
-        <div class="empty-icon">📡</div>
-        <h3>No Live Cameras Connected</h3>
-        <p>To broadcast a camera:</p>
-        <ol>
-          <li>Open this website on the device connected to your USB camera(s).</li>
-          <li>Click the <strong>"Broadcast Camera Feeds"</strong> tab above.</li>
-          <li>Grant camera access when prompted by the browser and start broadcasting.</li>
-        </ol>
+        <!-- Main Video Controls Toolbar -->
+        <div class="theater-controls-bar">
+          <div class="active-cam-info">
+            <h3 id="current-active-cam-title">No Active Camera</h3>
+            <p id="current-active-cam-meta" class="subtitle">Broadcast a camera from the Broadcast tab to watch footage</p>
+          </div>
+          
+          <div class="theater-action-buttons">
+            <button id="btn-audio-toggle" class="btn btn-secondary" title="Toggle Audio (Mute / Unmute)">
+              🔇 Unmute
+            </button>
+            <button id="btn-main-snapshot" class="btn btn-secondary" title="Capture High-Resolution Photo">
+              📸 Snapshot
+            </button>
+            <button id="btn-main-record" class="btn btn-danger" title="Record Live Footage">
+              🔴 Record
+            </button>
+            <button id="btn-main-fullscreen" class="btn btn-secondary" title="Fullscreen">
+              ⛶ Fullscreen
+            </button>
+          </div>
+        </div>
       </div>
 
       <!-- Local Footage Recordings Drawer -->
@@ -89,7 +119,7 @@
           <span id="recordings-count" class="badge">0 items</span>
         </div>
         <div id="recordings-list" class="recordings-list">
-          <p class="no-recordings-msg">Click <strong>Snapshot</strong> or <strong>Record</strong> on any camera feed to save footage.</p>
+          <p class="no-recordings-msg">Click <strong>Snapshot</strong> or <strong>Record</strong> on the active camera to save footage.</p>
         </div>
       </section>
     </section>
@@ -143,7 +173,7 @@
       </div>
 
       <!-- Local Broadcaster Previews -->
-      <div class="section-subheading">
+      <div class="section-subheading" style="margin-top:1rem;">
         <h3>Local Live Previews</h3>
       </div>
       <div id="local-previews-grid" class="streams-grid grid-auto">
@@ -175,7 +205,7 @@
         </div>
 
         <div class="form-group">
-          <label for="setting-host-label">Source Device Label (e.g. Living Room Pi, USB Cam 1):</label>
+          <label for="setting-host-label">Source Device Label:</label>
           <input type="text" id="setting-host-label" class="form-control" value="Device Node 1">
         </div>
       </div>
