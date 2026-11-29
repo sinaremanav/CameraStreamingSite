@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OmniCam Live - Remote Camera Surveillance & Streaming</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body class="theme-dark">
+  <header class="top-nav">
+    <div class="logo-area">
+      <div class="status-pulse"></div>
+      <h1 class="brand-title">OMNICAM <span>SURVEILLANCE</span></h1>
+    </div>
+    
+    <div class="nav-metrics">
+      <div class="metric-pill">
+        <span class="metric-label">STATUS</span>
+        <span id="connection-status-badge" class="badge badge-disconnected">CONNECTING</span>
+      </div>
+      <div class="metric-pill">
+        <span class="metric-label">ROOM</span>
+        <span id="current-room-label" class="metric-value">main-hub</span>
+      </div>
+      <div class="metric-pill">
+        <span class="metric-label">UTC TIME</span>
+        <span id="live-clock" class="metric-value mono">--:--:--</span>
+      </div>
+      <button id="btn-open-settings" class="btn-icon" title="Room & Security Settings">
+        ⚙️ Settings
+      </button>
+    </div>
+  </header>
+
+  <main class="app-container">
+    <!-- Role Switcher -->
+    <div class="role-bar">
+      <button id="tab-viewer" class="tab-btn active">
+        <span class="tab-icon">🖥️</span>
+        <span class="tab-text">Monitor Dashboard (Viewer)</span>
+      </button>
+      <button id="tab-broadcaster" class="tab-btn">
+        <span class="tab-icon">📹</span>
+        <span class="tab-text">Broadcast Camera Feeds (Source Node)</span>
+      </button>
+    </div>
+
+    <!-- VIEWER SECTION -->
+    <section id="section-viewer" class="view-panel active-panel">
+      <div class="panel-header">
+        <div class="panel-title-group">
+          <h2>Remote Camera Feeds</h2>
+          <p class="subtitle">Live real-time monitoring across all active devices & USB cameras</p>
+        </div>
+        <div class="panel-controls">
+          <div class="layout-toggle">
+            <button class="btn-layout active" data-grid="auto">Auto Grid</button>
+            <button class="btn-layout" data-grid="1">1x1 Focus</button>
+            <button class="btn-layout" data-grid="2">2x2 Grid</button>
+          </div>
+          <button id="btn-refresh-feeds" class="btn btn-secondary">🔄 Refresh Feeds</button>
+        </div>
+      </div>
+
+      <!-- Video Stream Grid -->
+      <div id="viewer-streams-grid" class="streams-grid grid-auto">
+        <!-- Dynamic camera feed cards inserted here -->
+      </div>
+
+      <!-- Empty State -->
+      <div id="viewer-empty-state" class="empty-state">
+        <div class="empty-icon">📡</div>
+        <h3>No Live Cameras Connected</h3>
+        <p>To broadcast a camera:</p>
+        <ol>
+          <li>Open this website on the device connected to your USB camera(s).</li>
+          <li>Click the <strong>"Broadcast Camera Feeds"</strong> tab above.</li>
+          <li>Grant camera access when prompted by the browser and start broadcasting.</li>
+        </ol>
+      </div>
+
+      <!-- Local Footage Recordings Drawer -->
+      <section class="recordings-drawer">
+        <div class="drawer-header">
+          <h3>📁 Captured Footage & Snapshots (This Session)</h3>
+          <span id="recordings-count" class="badge">0 items</span>
+        </div>
+        <div id="recordings-list" class="recordings-list">
+          <p class="no-recordings-msg">Click <strong>Snapshot</strong> or <strong>Record</strong> on any camera feed to save footage.</p>
+        </div>
+      </section>
+    </section>
+
+    <!-- BROADCASTER SECTION -->
+    <section id="section-broadcaster" class="view-panel">
+      <div class="panel-header">
+        <div class="panel-title-group">
+          <h2>Camera Source Broadcasting</h2>
+          <p class="subtitle">Capture and broadcast built-in & USB connected cameras to your cloud server</p>
+        </div>
+        <div class="panel-controls">
+          <span id="active-cameras-count" class="badge badge-info">0 Cameras Streaming</span>
+        </div>
+      </div>
+
+      <div class="broadcaster-config-card">
+        <div class="config-row">
+          <div class="form-group flex-1">
+            <label for="camera-device-select">Detected Video Devices (USB & Internal):</label>
+            <select id="camera-device-select" class="form-control">
+              <option value="">Scanning devices...</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="camera-quality-select">Stream Quality:</label>
+            <select id="camera-quality-select" class="form-control">
+              <option value="1080">1080p Full HD (High Bandwidth)</option>
+              <option value="720" selected>720p HD (Balanced)</option>
+              <option value="480">480p SD (Low Bandwidth / Raspberry Pi)</option>
+            </select>
+          </div>
+          <div class="form-group flex-checkbox">
+            <label>
+              <input type="checkbox" id="include-audio-toggle"> Include Audio (Microphone)
+            </label>
+          </div>
+        </div>
+
+        <div class="action-buttons-row">
+          <button id="btn-start-selected-cam" class="btn btn-primary">
+            ▶️ Stream Selected Camera
+          </button>
+          <button id="btn-start-all-cams" class="btn btn-accent">
+            ⚡ Stream ALL Detected Cameras
+          </button>
+          <button id="btn-stop-all-cams" class="btn btn-danger" disabled>
+            ⏹️ Stop All Broadcasts
+          </button>
+        </div>
+      </div>
+
+      <!-- Local Broadcaster Previews -->
+      <div class="section-subheading">
+        <h3>Local Live Previews</h3>
+      </div>
+      <div id="local-previews-grid" class="streams-grid grid-auto">
+        <div class="preview-placeholder">
+          No camera currently broadcasting from this device. Select a camera above and click "Stream".
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Room & Security Configuration</h3>
+        <button id="btn-close-settings" class="btn-close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="setting-room-id">Surveillance Room ID:</label>
+          <input type="text" id="setting-room-id" class="form-control" value="main-hub">
+          <small class="help-text">Viewers and broadcasters must use the same Room ID to connect.</small>
+        </div>
+
+        <div class="form-group">
+          <label for="setting-room-password">Access PIN / Password:</label>
+          <input type="password" id="setting-room-password" class="form-control" value="cctv123">
+          <small class="help-text">Prevents unauthorized viewers from watching your camera feeds.</small>
+        </div>
+
+        <div class="form-group">
+          <label for="setting-host-label">Source Device Label (e.g. Living Room Pi, USB Cam 1):</label>
+          <input type="text" id="setting-host-label" class="form-control" value="Device Node 1">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-save-settings" class="btn btn-primary">Apply & Reconnect</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Socket.io & App scripts -->
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
