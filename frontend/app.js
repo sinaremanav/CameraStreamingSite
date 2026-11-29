@@ -374,7 +374,7 @@ async function startCamera(deviceId, customLabel = null) {
   }
 }
 
-// WebSocket Frame Streamer: Captures frames and streams to server
+// WebSocket Frame Streamer: Captures frames and streams to server with volatile delivery
 function startWebSocketFrameEmitter(feedObj) {
   const videoEl = document.createElement('video');
   videoEl.srcObject = feedObj.stream;
@@ -383,25 +383,37 @@ function startWebSocketFrameEmitter(feedObj) {
   videoEl.play().catch(e => console.log('Broadcaster video play:', e));
 
   const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  let isEncoding = false;
 
-  // Broadcast frames at 25 fps (~40ms interval)
+  // Broadcast frames at 25 fps (~40ms interval) with volatile delivery
   feedObj.frameInterval = setInterval(() => {
     if (!state.socket || !state.socket.connected) return;
-    if (videoEl.videoWidth === 0 || videoEl.videoHeight === 0) return;
+    if (isEncoding || videoEl.videoWidth === 0 || videoEl.videoHeight === 0) return;
 
-    // Scale canvas to balanced transmission size (e.g., max 640x360 for high FPS smoothness)
+    isEncoding = true;
+
+    // Scale canvas to balanced transmission size (max 640x360) for high FPS smoothness & low memory
     canvas.width = Math.min(640, videoEl.videoWidth);
     canvas.height = Math.round(canvas.width * (videoEl.videoHeight / videoEl.videoWidth));
 
     ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
     const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
 
-    // Emit frame to server
-    state.socket.emit('video-frame', {
-      feedId: feedObj.feedId,
-      frame: dataUrl
-    });
+    // Emit frame to server using volatile if supported to prevent backlog queuing
+    if (state.socket.volatile) {
+      state.socket.volatile.emit('video-frame', {
+        feedId: feedObj.feedId,
+        frame: dataUrl
+      });
+    } else {
+      state.socket.emit('video-frame', {
+        feedId: feedObj.feedId,
+        frame: dataUrl
+      });
+    }
+
+    isEncoding = false;
   }, 40);
 }
 
@@ -721,9 +733,12 @@ function updateMainTheaterDisplay() {
   }
 }
 
-// WebSocket Frame Handler: Paints live camera image onto canvas
+// WebSocket Frame Handler: Paints live camera image onto canvas with zero-lag dropping
+let isDecodingFrame = false;
+
 function handleIncomingWebSocketFrame(feedId, frameData) {
   if (state.viewer.selectedFeedId !== feedId) return;
+  if (isDecodingFrame) return; // Drop frame if previous is still decoding to keep playback strictly real-time
 
   const feedData = state.viewer.remoteFeeds.get(feedId);
   if (!feedData) return;
@@ -735,7 +750,10 @@ function handleIncomingWebSocketFrame(feedId, frameData) {
     return;
   }
 
+  isDecodingFrame = true;
+
   frameImageLoader.onload = () => {
+    isDecodingFrame = false;
     const canvas = dom.mainMonitorCanvas;
     if (canvas.width !== frameImageLoader.naturalWidth) {
       canvas.width = frameImageLoader.naturalWidth;
@@ -753,6 +771,10 @@ function handleIncomingWebSocketFrame(feedId, frameData) {
       dom.webrtcHealthBadge.textContent = 'Live (WebSocket Relay)';
       dom.webrtcHealthBadge.className = 'badge badge-connected';
     }
+  };
+
+  frameImageLoader.onerror = () => {
+    isDecodingFrame = false;
   };
 
   frameImageLoader.src = frameData;
@@ -1000,6 +1022,8 @@ function toggleActiveCameraRecording() {
   }
 }
 
+const MAX_GALLERY_ITEMS = 6;
+
 function addMediaToSessionGallery({ type, url, filename, timestamp }) {
   state.savedMediaCount++;
   dom.recordingsCount.textContent = `${state.savedMediaCount} items`;
@@ -1007,8 +1031,21 @@ function addMediaToSessionGallery({ type, url, filename, timestamp }) {
   const emptyMsg = dom.recordingsList.querySelector('.no-recordings-msg');
   if (emptyMsg) emptyMsg.remove();
 
+  // Space management: strictly bound DOM items to prevent browser memory leaks
+  while (dom.recordingsList.children.length >= MAX_GALLERY_ITEMS) {
+    const oldest = dom.recordingsList.lastElementChild;
+    if (oldest) {
+      const oldUrl = oldest.dataset.mediaUrl;
+      if (oldUrl && oldUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(oldUrl); // Immediately reclaim blob RAM
+      }
+      oldest.remove();
+    }
+  }
+
   const card = document.createElement('div');
   card.className = 'recording-thumb-card';
+  card.dataset.mediaUrl = url;
 
   if (type === 'image') {
     card.innerHTML = `
@@ -1036,6 +1073,10 @@ aiOffscreenCanvas.width = 640;
 aiOffscreenCanvas.height = 640;
 const aiOffscreenCtx = aiOffscreenCanvas.getContext('2d', { willReadFrequently: true });
 const aiOverlayCtx = dom.aiDetectionOverlay ? dom.aiDetectionOverlay.getContext('2d') : null;
+
+// Pre-allocated static tensor buffer (reused on every inference step to eliminate GC pauses & memory freeze)
+const aiInputFloat32Buffer = new Float32Array(3 * 640 * 640);
+const AI_CHANNEL_SIZE = 640 * 640;
 
 async function initAIModel() {
   if (typeof ort === 'undefined') {
@@ -1125,18 +1166,15 @@ async function runAIInferenceStep() {
     const imgData = aiOffscreenCtx.getImageData(0, 0, 640, 640);
     const pixels = imgData.data;
 
-    // 2. Prepare float32 tensor in BCHW layout [1, 3, 640, 640]
-    const float32Data = new Float32Array(3 * 640 * 640);
-    const channelSize = 640 * 640;
-
-    for (let i = 0; i < channelSize; i++) {
+    // 2. Prepare float32 tensor in BCHW layout [1, 3, 640, 640] using static buffer (zero GC memory churn)
+    for (let i = 0; i < AI_CHANNEL_SIZE; i++) {
       const pIdx = i * 4;
-      float32Data[i] = pixels[pIdx] / 255.0;                      // R
-      float32Data[i + channelSize] = pixels[pIdx + 1] / 255.0;    // G
-      float32Data[i + channelSize * 2] = pixels[pIdx + 2] / 255.0;// B
+      aiInputFloat32Buffer[i] = pixels[pIdx] / 255.0;                          // R
+      aiInputFloat32Buffer[i + AI_CHANNEL_SIZE] = pixels[pIdx + 1] / 255.0;    // G
+      aiInputFloat32Buffer[i + AI_CHANNEL_SIZE * 2] = pixels[pIdx + 2] / 255.0;// B
     }
 
-    const inputTensor = new ort.Tensor('float32', float32Data, [1, 3, 640, 640]);
+    const inputTensor = new ort.Tensor('float32', aiInputFloat32Buffer, [1, 3, 640, 640]);
     const inputName = state.ai.session.inputNames[0];
 
     // 3. Model inference
