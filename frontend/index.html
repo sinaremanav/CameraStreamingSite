@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>OmniCam Live - Remote Camera Surveillance & Streaming</title>
+  <title>OmniCam Live - Remote Camera Surveillance & AI Helmet Detection</title>
   <link rel="stylesheet" href="style.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -13,7 +13,7 @@
   <header class="top-nav">
     <div class="logo-area">
       <div class="status-pulse"></div>
-      <h1 class="brand-title">OMNICAM <span>SURVEILLANCE</span></h1>
+      <h1 class="brand-title">OMNICAM <span>AI SURVEILLANCE</span></h1>
     </div>
     
     <div class="nav-metrics">
@@ -24,6 +24,10 @@
       <div class="metric-pill">
         <span class="metric-label">PROTOCOL</span>
         <span id="protocol-status-badge" class="badge badge-info">HYBRID (UDP/WS)</span>
+      </div>
+      <div class="metric-pill">
+        <span class="metric-label">AI ENGINE</span>
+        <span id="ai-model-status-badge" class="badge badge-info">LOADING AI...</span>
       </div>
       <div class="metric-pill">
         <span class="metric-label">ROOM</span>
@@ -44,7 +48,7 @@
     <div class="role-bar">
       <button id="tab-viewer" class="tab-btn active">
         <span class="tab-icon">🖥️</span>
-        <span class="tab-text">Monitor Dashboard (Viewer)</span>
+        <span class="tab-text">Monitor Dashboard (Viewer + AI)</span>
       </button>
       <button id="tab-broadcaster" class="tab-btn">
         <span class="tab-icon">📹</span>
@@ -52,7 +56,7 @@
       </button>
     </div>
 
-    <!-- VIEWER SECTION (Single Active Camera Focus + Camera Selector) -->
+    <!-- VIEWER SECTION (Single Active Camera Focus + AI Helmet Inspection) -->
     <section id="section-viewer" class="view-panel active-panel">
       <!-- Camera Selection Carousel / Strip -->
       <div class="camera-selector-panel">
@@ -74,19 +78,61 @@
         </div>
       </div>
 
+      <!-- AI Safety Inspection Bar -->
+      <div class="ai-inspection-bar">
+        <div class="ai-controls-group">
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-ai-detection" checked>
+            <span class="toggle-slider"></span>
+          </label>
+          <span class="ai-toggle-label">🪖 AI Helmet Recognition</span>
+        </div>
+
+        <div class="ai-stats-group">
+          <div class="ai-stat-pill">
+            <span class="stat-name">HELMETS</span>
+            <span id="stat-helmets-count" class="stat-number stat-green">0</span>
+          </div>
+          <div class="ai-stat-pill">
+            <span class="stat-name">NO HELMET</span>
+            <span id="stat-violations-count" class="stat-number stat-red">0</span>
+          </div>
+          <div class="ai-stat-pill">
+            <span class="stat-name">COMPLIANCE</span>
+            <span id="stat-compliance-rate" class="stat-number stat-amber">100%</span>
+          </div>
+          <div class="ai-stat-pill status-pill">
+            <span class="stat-name">SAFETY STATUS</span>
+            <span id="stat-safety-badge" class="badge badge-connected">SAFE</span>
+          </div>
+        </div>
+
+        <div class="ai-settings-group">
+          <label class="auto-snap-label">
+            <input type="checkbox" id="toggle-auto-violation-snapshot" checked>
+            <span>📸 Auto-Log Violations</span>
+          </label>
+        </div>
+      </div>
+
       <!-- Main Stage / Single Camera Display -->
       <div id="viewer-main-theater" class="main-theater">
-        <div class="video-wrapper main-video-wrapper">
+        <div class="video-wrapper main-video-wrapper" id="main-video-wrapper">
           <!-- WebRTC Video Output -->
           <video id="main-monitor-video" autoplay playsinline muted></video>
           <!-- WebSocket Canvas Fallback Output -->
           <canvas id="main-monitor-canvas" class="main-canvas-overlay hidden"></canvas>
+          <!-- Real-Time AI Detection Bounding Boxes Overlay Canvas -->
+          <canvas id="ai-detection-overlay" class="ai-detection-overlay"></canvas>
           
           <div class="video-overlay-top">
             <span class="overlay-chip"><span class="live-dot"></span> <span id="overlay-live-status">LIVE STREAM</span></span>
             <div id="main-rec-indicator" class="rec-indicator">
               <span>● REC</span> <span id="main-rec-timer">00:00</span>
             </div>
+            <span class="overlay-chip" id="ai-active-indicator" style="display:none; background:rgba(16, 185, 129, 0.2); border-color:#10b981;">
+              🤖 AI ACTIVE
+            </span>
             <span class="overlay-chip" id="main-camera-name-badge">No Camera Selected</span>
           </div>
 
@@ -126,14 +172,14 @@
         </div>
       </div>
 
-      <!-- Local Footage Recordings Drawer -->
+      <!-- Local Footage & Safety Violation Logs Drawer -->
       <section class="recordings-drawer">
         <div class="drawer-header">
-          <h3>📁 Captured Footage & Snapshots (This Session)</h3>
+          <h3>📁 Captured Footage, Snapshots & AI Safety Violations</h3>
           <span id="recordings-count" class="badge">0 items</span>
         </div>
         <div id="recordings-list" class="recordings-list">
-          <p class="no-recordings-msg">Click <strong>Snapshot</strong> or <strong>Record</strong> on the active camera to save footage.</p>
+          <p class="no-recordings-msg">Snapshots, recordings, and AI-detected helmet violations will appear here automatically.</p>
         </div>
       </section>
     </section>
@@ -228,6 +274,11 @@
           <label for="setting-host-label">Source Device Label:</label>
           <input type="text" id="setting-host-label" class="form-control" value="Device Node 1">
         </div>
+
+        <div class="form-group">
+          <label for="setting-conf-threshold">AI Confidence Threshold (0.1 - 0.9):</label>
+          <input type="number" id="setting-conf-threshold" class="form-control" value="0.45" step="0.05" min="0.1" max="0.9">
+        </div>
       </div>
       <div class="modal-footer">
         <button id="btn-save-settings" class="btn btn-primary">Apply & Reconnect</button>
@@ -235,7 +286,9 @@
     </div>
   </div>
 
-  <!-- Socket.io loaded from universal CDN (works on Vercel, Netlify, Render, etc.) -->
+  <!-- ONNX Runtime Web for Real-Time YOLO Helmet Recognition -->
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort.min.js"></script>
+  <!-- Socket.io loaded from universal CDN -->
   <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
   <script src="app.js"></script>
 </body>

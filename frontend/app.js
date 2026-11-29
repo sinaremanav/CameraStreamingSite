@@ -35,7 +35,21 @@ const state = {
     recordings: new Map()
   },
 
-  savedMediaCount: 0
+  savedMediaCount: 0,
+
+  // Real-Time YOLO Helmet Recognition State
+  ai: {
+    enabled: true,
+    session: null,
+    loading: false,
+    confThreshold: parseFloat(localStorage.getItem('omnicam_confThreshold') || '0.45'),
+    autoCaptureViolations: true,
+    lastViolationLogTime: 0,
+    violationCooldownSec: 5,
+    isInferring: false,
+    timer: null,
+    labels: ['Helmet', 'NoHelmet']
+  }
 };
 
 // DOM References
@@ -43,6 +57,7 @@ const dom = {
   // Navigation & Badges
   badgeStatus: document.getElementById('connection-status-badge'),
   protocolStatusBadge: document.getElementById('protocol-status-badge'),
+  aiModelStatusBadge: document.getElementById('ai-model-status-badge'),
   roomLabel: document.getElementById('current-room-label'),
   liveClock: document.getElementById('live-clock'),
   btnOpenSettings: document.getElementById('btn-open-settings'),
@@ -52,6 +67,17 @@ const dom = {
   tabBroadcaster: document.getElementById('tab-broadcaster'),
   sectionViewer: document.getElementById('section-viewer'),
   sectionBroadcaster: document.getElementById('section-broadcaster'),
+
+  // AI Inspection Elements
+  toggleAiDetection: document.getElementById('toggle-ai-detection'),
+  toggleAutoViolationSnapshot: document.getElementById('toggle-auto-violation-snapshot'),
+  statHelmetsCount: document.getElementById('stat-helmets-count'),
+  statViolationsCount: document.getElementById('stat-violations-count'),
+  statComplianceRate: document.getElementById('stat-compliance-rate'),
+  statSafetyBadge: document.getElementById('stat-safety-badge'),
+  mainVideoWrapper: document.getElementById('main-video-wrapper'),
+  aiDetectionOverlay: document.getElementById('ai-detection-overlay'),
+  aiActiveIndicator: document.getElementById('ai-active-indicator'),
 
   // Viewer Stage & Channels
   onlineCamerasCount: document.getElementById('online-cameras-count'),
@@ -98,7 +124,8 @@ const dom = {
   settingServerUrl: document.getElementById('setting-server-url'),
   settingRoomId: document.getElementById('setting-room-id'),
   settingRoomPassword: document.getElementById('setting-room-password'),
-  settingHostLabel: document.getElementById('setting-host-label')
+  settingHostLabel: document.getElementById('setting-host-label'),
+  settingConfThreshold: document.getElementById('setting-conf-threshold')
 };
 
 // Canvas 2D context for WebSocket rendering
@@ -1001,7 +1028,339 @@ function addMediaToSessionGallery({ type, url, filename, timestamp }) {
 }
 
 // ==========================================
-// 6. Navigation & Event Handlers
+// 6. Real-Time AI Helmet Recognition Engine (YOLOv8 ONNX)
+// ==========================================
+
+const aiOffscreenCanvas = document.createElement('canvas');
+aiOffscreenCanvas.width = 640;
+aiOffscreenCanvas.height = 640;
+const aiOffscreenCtx = aiOffscreenCanvas.getContext('2d', { willReadFrequently: true });
+const aiOverlayCtx = dom.aiDetectionOverlay ? dom.aiDetectionOverlay.getContext('2d') : null;
+
+async function initAIModel() {
+  if (typeof ort === 'undefined') {
+    console.warn('[AI] ONNX Runtime Web library not detected.');
+    if (dom.aiModelStatusBadge) {
+      dom.aiModelStatusBadge.textContent = 'AI UNAVAILABLE';
+      dom.aiModelStatusBadge.className = 'badge badge-disconnected';
+    }
+    return;
+  }
+
+  try {
+    state.ai.loading = true;
+    if (dom.aiModelStatusBadge) {
+      dom.aiModelStatusBadge.textContent = 'LOADING AI...';
+      dom.aiModelStatusBadge.className = 'badge badge-info';
+    }
+
+    ort.env.wasm.numThreads = 1;
+    ort.env.wasm.simd = true;
+
+    // Load YOLOv8 Helmet model
+    const session = await ort.InferenceSession.create('models/best.onnx', {
+      executionProviders: ['wasm']
+    });
+
+    state.ai.session = session;
+    state.ai.loading = false;
+    console.log('[AI] YOLOv8 Helmet Detection Model loaded successfully');
+
+    if (dom.aiModelStatusBadge) {
+      dom.aiModelStatusBadge.textContent = 'AI ACTIVE (YOLOv8)';
+      dom.aiModelStatusBadge.className = 'badge badge-connected';
+    }
+    if (dom.aiActiveIndicator) {
+      dom.aiActiveIndicator.style.display = 'inline-flex';
+    }
+
+    startAILoop();
+  } catch (err) {
+    console.error('[AI] Error loading ONNX model:', err);
+    state.ai.loading = false;
+    if (dom.aiModelStatusBadge) {
+      dom.aiModelStatusBadge.textContent = 'AI LOAD ERROR';
+      dom.aiModelStatusBadge.className = 'badge badge-disconnected';
+    }
+  }
+}
+
+function startAILoop() {
+  if (state.ai.timer) clearInterval(state.ai.timer);
+  // Runs inference every 120ms (~8-9 FPS AI check, high responsiveness without lag)
+  state.ai.timer = setInterval(runAIInferenceStep, 120);
+}
+
+async function runAIInferenceStep() {
+  if (!state.ai.enabled || !state.ai.session || state.ai.isInferring) return;
+  if (state.role !== 'viewer' || !state.viewer.selectedFeedId) {
+    clearAIDetectionOverlay();
+    return;
+  }
+
+  let sourceEl = null;
+  let srcWidth = 0;
+  let srcHeight = 0;
+
+  if (state.viewer.activeRenderer === 'video' && dom.mainMonitorVideo.videoWidth > 0) {
+    sourceEl = dom.mainMonitorVideo;
+    srcWidth = dom.mainMonitorVideo.videoWidth;
+    srcHeight = dom.mainMonitorVideo.videoHeight;
+  } else if (dom.mainMonitorCanvas && dom.mainMonitorCanvas.width > 0 && !dom.mainMonitorCanvas.classList.contains('hidden')) {
+    sourceEl = dom.mainMonitorCanvas;
+    srcWidth = dom.mainMonitorCanvas.width;
+    srcHeight = dom.mainMonitorCanvas.height;
+  }
+
+  if (!sourceEl || srcWidth === 0 || srcHeight === 0) {
+    clearAIDetectionOverlay();
+    return;
+  }
+
+  state.ai.isInferring = true;
+
+  try {
+    // 1. Draw frame into 640x640 offscreen canvas
+    aiOffscreenCtx.drawImage(sourceEl, 0, 0, 640, 640);
+    const imgData = aiOffscreenCtx.getImageData(0, 0, 640, 640);
+    const pixels = imgData.data;
+
+    // 2. Prepare float32 tensor in BCHW layout [1, 3, 640, 640]
+    const float32Data = new Float32Array(3 * 640 * 640);
+    const channelSize = 640 * 640;
+
+    for (let i = 0; i < channelSize; i++) {
+      const pIdx = i * 4;
+      float32Data[i] = pixels[pIdx] / 255.0;                      // R
+      float32Data[i + channelSize] = pixels[pIdx + 1] / 255.0;    // G
+      float32Data[i + channelSize * 2] = pixels[pIdx + 2] / 255.0;// B
+    }
+
+    const inputTensor = new ort.Tensor('float32', float32Data, [1, 3, 640, 640]);
+    const inputName = state.ai.session.inputNames[0];
+
+    // 3. Model inference
+    const outputMap = await state.ai.session.run({ [inputName]: inputTensor });
+    const outputTensor = outputMap[state.ai.session.outputNames[0]];
+    const outData = outputTensor.data; // Float32Array of length 6 * 8400
+
+    // 4. Parse YOLOv8 outputs: [1, 6, 8400]
+    const boxes = [];
+    const numAnchors = 8400;
+    const confThresh = state.ai.confThreshold;
+
+    for (let col = 0; col < numAnchors; col++) {
+      const s0 = outData[4 * numAnchors + col]; // Helmet
+      const s1 = outData[5 * numAnchors + col]; // NoHelmet
+
+      let clsId = -1;
+      let score = 0;
+
+      if (s0 > s1) {
+        clsId = 0;
+        score = s0;
+      } else {
+        clsId = 1;
+        score = s1;
+      }
+
+      if (score >= confThresh) {
+        const xc = outData[0 * numAnchors + col];
+        const yc = outData[1 * numAnchors + col];
+        const w  = outData[2 * numAnchors + col];
+        const h  = outData[3 * numAnchors + col];
+
+        const x1 = xc - w / 2;
+        const y1 = yc - h / 2;
+
+        boxes.push({
+          clsId,
+          score,
+          x: x1,
+          y: y1,
+          w: w,
+          h: h
+        });
+      }
+    }
+
+    // 5. Non-Maximum Suppression (NMS)
+    const nmsBoxes = applyNMS(boxes, 0.45);
+
+    // 6. Render overlay bounding boxes & update live statistics
+    renderAIDetections(nmsBoxes, srcWidth, srcHeight, sourceEl);
+  } catch (err) {
+    console.warn('[AI] Inference step notice:', err);
+  } finally {
+    state.ai.isInferring = false;
+  }
+}
+
+// Non-Maximum Suppression
+function applyNMS(boxes, iouThreshold) {
+  boxes.sort((a, b) => b.score - a.score);
+  const result = [];
+  const active = new Array(boxes.length).fill(true);
+
+  for (let i = 0; i < boxes.length; i++) {
+    if (!active[i]) continue;
+    const a = boxes[i];
+    result.push(a);
+
+    for (let j = i + 1; j < boxes.length; j++) {
+      if (!active[j]) continue;
+      const b = boxes[j];
+
+      const x1 = Math.max(a.x, b.x);
+      const y1 = Math.max(a.y, b.y);
+      const x2 = Math.min(a.x + a.w, b.x + b.w);
+      const y2 = Math.min(a.y + a.h, b.y + b.h);
+
+      const intersection = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+      const union = (a.w * a.h) + (b.w * b.h) - intersection;
+      const iou = union > 0 ? intersection / union : 0;
+
+      if (iou > iouThreshold) {
+        active[j] = false;
+      }
+    }
+  }
+
+  return result;
+}
+
+// Draw bounding boxes, update inspection metrics & auto-capture violations
+function renderAIDetections(boxes, srcWidth, srcHeight, sourceEl) {
+  const overlayCanvas = dom.aiDetectionOverlay;
+  if (!overlayCanvas || !aiOverlayCtx) return;
+
+  const rect = dom.mainVideoWrapper.getBoundingClientRect();
+
+  if (overlayCanvas.width !== rect.width || overlayCanvas.height !== rect.height) {
+    overlayCanvas.width = rect.width;
+    overlayCanvas.height = rect.height;
+  }
+
+  aiOverlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+
+  let helmetCount = 0;
+  let violationCount = 0;
+
+  const scaleX = overlayCanvas.width / 640;
+  const scaleY = overlayCanvas.height / 640;
+
+  boxes.forEach(box => {
+    const bx = box.x * scaleX;
+    const by = box.y * scaleY;
+    const bw = box.w * scaleX;
+    const bh = box.h * scaleY;
+    const isHelmet = box.clsId === 0;
+
+    if (isHelmet) {
+      helmetCount++;
+    } else {
+      violationCount++;
+    }
+
+    const boxColor = isHelmet ? '#10b981' : '#ef4444';
+    const fillBg = isHelmet ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.25)';
+    const labelText = isHelmet
+      ? `🪖 HELMET ${(box.score * 100).toFixed(0)}%`
+      : `⚠️ NO HELMET ${(box.score * 100).toFixed(0)}%`;
+
+    // Box fill
+    aiOverlayCtx.fillStyle = fillBg;
+    aiOverlayCtx.fillRect(bx, by, bw, bh);
+
+    // Box border
+    aiOverlayCtx.lineWidth = 3;
+    aiOverlayCtx.strokeStyle = boxColor;
+    aiOverlayCtx.strokeRect(bx, by, bw, bh);
+
+    // Label tag
+    aiOverlayCtx.font = 'bold 13px "JetBrains Mono", monospace';
+    const textMetrics = aiOverlayCtx.measureText(labelText);
+    const tagWidth = textMetrics.width + 12;
+    const tagHeight = 22;
+    const tagY = Math.max(0, by - tagHeight);
+
+    aiOverlayCtx.fillStyle = boxColor;
+    aiOverlayCtx.fillRect(bx, tagY, tagWidth, tagHeight);
+
+    aiOverlayCtx.fillStyle = '#ffffff';
+    aiOverlayCtx.fillText(labelText, bx + 6, tagY + 16);
+  });
+
+  // Update Statistics Banner
+  if (dom.statHelmetsCount) dom.statHelmetsCount.textContent = helmetCount;
+  if (dom.statViolationsCount) dom.statViolationsCount.textContent = violationCount;
+
+  const total = helmetCount + violationCount;
+  const compliance = total > 0 ? Math.round((helmetCount / total) * 100) : 100;
+  if (dom.statComplianceRate) dom.statComplianceRate.textContent = `${compliance}%`;
+
+  // Safety Status Badge & Flashing Alert
+  if (violationCount > 0) {
+    if (dom.statSafetyBadge) {
+      dom.statSafetyBadge.textContent = 'VIOLATION DETECTED';
+      dom.statSafetyBadge.className = 'badge badge-disconnected';
+    }
+    if (dom.mainVideoWrapper) dom.mainVideoWrapper.classList.add('violation-alert');
+
+    // Auto-Log Violation Snapshot
+    const now = Date.now() / 1000;
+    if (state.ai.autoCaptureViolations && (now - state.ai.lastViolationLogTime) > state.ai.violationCooldownSec) {
+      state.ai.lastViolationLogTime = now;
+      logSafetyViolationSnapshot(sourceEl, helmetCount, violationCount);
+    }
+  } else {
+    if (dom.statSafetyBadge) {
+      dom.statSafetyBadge.textContent = 'SAFE';
+      dom.statSafetyBadge.className = 'badge badge-connected';
+    }
+    if (dom.mainVideoWrapper) dom.mainVideoWrapper.classList.remove('violation-alert');
+  }
+}
+
+function clearAIDetectionOverlay() {
+  if (aiOverlayCtx && dom.aiDetectionOverlay) {
+    aiOverlayCtx.clearRect(0, 0, dom.aiDetectionOverlay.width, dom.aiDetectionOverlay.height);
+  }
+  if (dom.mainVideoWrapper) dom.mainVideoWrapper.classList.remove('violation-alert');
+}
+
+function logSafetyViolationSnapshot(sourceEl, helmets, violations) {
+  const canvas = document.createElement('canvas');
+  canvas.width = sourceEl.videoWidth || sourceEl.width || 640;
+  canvas.height = sourceEl.videoHeight || sourceEl.height || 480;
+  const ctx = canvas.getContext('2d');
+
+  ctx.drawImage(sourceEl, 0, 0, canvas.width, canvas.height);
+
+  const now = new Date();
+  const dateStr = now.toISOString().replace('T', ' ').substring(0, 19);
+
+  // Watermark warning banner
+  ctx.fillStyle = 'rgba(239, 68, 68, 0.85)';
+  ctx.fillRect(0, canvas.height - 40, canvas.width, 40);
+
+  ctx.font = 'bold 16px "JetBrains Mono", monospace';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(`⚠️ SAFETY VIOLATION: NO HELMET DETECTED | ${dateStr}`, 20, canvas.height - 15);
+
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+  const filename = `violation_nohelmet_${Date.now()}.jpg`;
+
+  addMediaToSessionGallery({
+    type: 'image',
+    url: dataUrl,
+    filename,
+    timestamp: `⚠️ Violation (${dateStr.substring(11)})`
+  });
+}
+
+// ==========================================
+// 7. Navigation & Event Handlers
 // ==========================================
 
 function switchRole(newRole) {
@@ -1078,11 +1437,31 @@ function setupEventListeners() {
     stopAllCameras();
   });
 
+  // AI Helmet Recognition Listeners
+  if (dom.toggleAiDetection) {
+    dom.toggleAiDetection.addEventListener('change', (e) => {
+      state.ai.enabled = e.target.checked;
+      if (!state.ai.enabled) {
+        clearAIDetectionOverlay();
+        if (dom.aiActiveIndicator) dom.aiActiveIndicator.style.display = 'none';
+      } else {
+        if (dom.aiActiveIndicator) dom.aiActiveIndicator.style.display = 'inline-flex';
+      }
+    });
+  }
+
+  if (dom.toggleAutoViolationSnapshot) {
+    dom.toggleAutoViolationSnapshot.addEventListener('change', (e) => {
+      state.ai.autoCaptureViolations = e.target.checked;
+    });
+  }
+
   dom.btnOpenSettings.addEventListener('click', () => {
     dom.settingServerUrl.value = state.serverUrl || '';
     dom.settingRoomId.value = state.roomId;
     dom.settingRoomPassword.value = state.password;
     dom.settingHostLabel.value = state.hostLabel;
+    if (dom.settingConfThreshold) dom.settingConfThreshold.value = state.ai.confThreshold;
     dom.settingsModal.classList.remove('hidden');
   });
 
@@ -1096,6 +1475,10 @@ function setupEventListeners() {
     state.roomId = dom.settingRoomId.value.trim() || 'main-hub';
     state.password = dom.settingRoomPassword.value.trim();
     state.hostLabel = dom.settingHostLabel.value.trim() || 'Device Node 1';
+    if (dom.settingConfThreshold) {
+      state.ai.confThreshold = parseFloat(dom.settingConfThreshold.value) || 0.45;
+      localStorage.setItem('omnicam_confThreshold', state.ai.confThreshold.toString());
+    }
 
     localStorage.setItem('omnicam_serverUrl', state.serverUrl);
     localStorage.setItem('omnicam_roomId', state.roomId);
@@ -1117,4 +1500,5 @@ function setupEventListeners() {
 window.addEventListener('DOMContentLoaded', () => {
   setupEventListeners();
   initSocket();
+  initAIModel();
 });

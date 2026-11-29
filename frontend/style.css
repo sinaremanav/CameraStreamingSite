@@ -354,6 +354,152 @@ body {
   display: none;
 }
 
+/* AI Detection Overlay Canvas */
+.ai-detection-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* Flashing Alert on Violation */
+.main-video-wrapper.violation-alert {
+  box-shadow: inset 0 0 0 4px var(--accent-red), 0 0 20px rgba(239, 68, 68, 0.6);
+  animation: violation-pulse 0.8s infinite alternate;
+}
+
+@keyframes violation-pulse {
+  0% { box-shadow: inset 0 0 0 4px var(--accent-red), 0 0 10px rgba(239, 68, 68, 0.4); }
+  100% { box-shadow: inset 0 0 0 6px var(--accent-red), 0 0 30px rgba(239, 68, 68, 0.8); }
+}
+
+/* AI Safety Inspection Bar */
+.ai-inspection-bar {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 0.75rem 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.ai-controls-group {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.ai-toggle-label {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--text-main);
+  letter-spacing: 0.03em;
+}
+
+/* Toggle Switch */
+.toggle-switch {
+  position: relative;
+  display: inline-block;
+  width: 44px;
+  height: 24px;
+}
+
+.toggle-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.toggle-slider {
+  position: absolute;
+  cursor: pointer;
+  inset: 0;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  transition: 0.3s;
+  border-radius: 24px;
+}
+
+.toggle-slider:before {
+  position: absolute;
+  content: "";
+  height: 16px;
+  width: 16px;
+  left: 3px;
+  bottom: 3px;
+  background-color: var(--text-muted);
+  transition: 0.3s;
+  border-radius: 50%;
+}
+
+input:checked + .toggle-slider {
+  background-color: var(--accent-green);
+  border-color: var(--accent-green);
+}
+
+input:checked + .toggle-slider:before {
+  transform: translateX(20px);
+  background-color: #fff;
+}
+
+/* Stats Group */
+.ai-stats-group {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.ai-stat-pill {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 0.3rem 0.75rem;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.stat-name {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  letter-spacing: 0.05em;
+}
+
+.stat-number {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+.stat-green {
+  color: var(--accent-green);
+}
+
+.stat-red {
+  color: var(--accent-red);
+}
+
+.stat-amber {
+  color: var(--accent-amber);
+}
+
+.auto-snap-label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
 /* Video Overlay */
 .video-overlay-top {
   position: absolute;
