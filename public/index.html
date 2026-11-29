@@ -22,6 +22,10 @@
         <span id="connection-status-badge" class="badge badge-disconnected">CONNECTING</span>
       </div>
       <div class="metric-pill">
+        <span class="metric-label">PROTOCOL</span>
+        <span id="protocol-status-badge" class="badge badge-info">HYBRID (UDP/WS)</span>
+      </div>
+      <div class="metric-pill">
         <span class="metric-label">ROOM</span>
         <span id="current-room-label" class="metric-value">main-hub</span>
       </div>
@@ -55,18 +59,28 @@
         <div class="selector-header">
           <span class="selector-title">AVAILABLE CAMERAS:</span>
           <span id="online-cameras-count" class="badge badge-info">0 Cameras Online</span>
-          <button id="btn-refresh-feeds" class="btn btn-secondary btn-sm" style="margin-left:auto;">🔄 Refresh Feeds</button>
+          
+          <div style="margin-left:auto; display:flex; gap:0.5rem; align-items:center;">
+            <select id="protocol-select" class="form-control" style="padding:0.3rem 0.6rem; font-size:0.75rem;">
+              <option value="hybrid" selected>Auto Hybrid (UDP + WS Fallback)</option>
+              <option value="ws">WebSocket Direct (100% Reliable)</option>
+              <option value="webrtc">Pure WebRTC (UDP Low-Latency)</option>
+            </select>
+            <button id="btn-refresh-feeds" class="btn btn-secondary btn-sm">🔄 Refresh</button>
+          </div>
         </div>
         <div id="camera-channels-strip" class="channels-strip">
-          <!-- Dynamically populated camera selection buttons -->
-          <div class="channel-placeholder">No camera broadcasts found. Start broadcasting from another tab/device.</div>
+          <div class="channel-placeholder">No camera broadcasts found. Open the Broadcast tab on your camera device.</div>
         </div>
       </div>
 
       <!-- Main Stage / Single Camera Display -->
       <div id="viewer-main-theater" class="main-theater">
         <div class="video-wrapper main-video-wrapper">
+          <!-- WebRTC Video Output -->
           <video id="main-monitor-video" autoplay playsinline muted></video>
+          <!-- WebSocket Canvas Fallback Output -->
+          <canvas id="main-monitor-canvas" class="main-canvas-overlay hidden"></canvas>
           
           <div class="video-overlay-top">
             <span class="overlay-chip"><span class="live-dot"></span> <span id="overlay-live-status">LIVE STREAM</span></span>
@@ -215,7 +229,6 @@
     </div>
   </div>
 
-  <!-- Socket.io & App scripts -->
   <script src="/socket.io/socket.io.js"></script>
   <script src="app.js"></script>
 </body>

@@ -1,5 +1,5 @@
 // OmniCam Surveillance & Camera Streaming System
-// Multi-Camera WebRTC Broadcast & Single-Camera Focused Monitor
+// Multi-Camera Hybrid WebRTC (UDP) + WebSocket Relay Streaming Client
 
 const RTC_CONFIG = {
   iceServers: [
@@ -12,6 +12,7 @@ const RTC_CONFIG = {
 // Application State
 const state = {
   role: 'viewer', // 'viewer' | 'broadcaster'
+  protocolMode: 'hybrid', // 'hybrid' | 'ws' | 'webrtc'
   roomId: localStorage.getItem('omnicam_roomId') || 'main-hub',
   password: localStorage.getItem('omnicam_password') || 'cctv123',
   hostLabel: localStorage.getItem('omnicam_hostLabel') || 'Device Node 1',
@@ -19,27 +20,28 @@ const state = {
 
   // Broadcaster State
   broadcaster: {
-    // feedId -> { feedId, deviceId, label, stream, pcMap: Map(viewerId -> { pc, candidateQueue: [] }) }
+    // feedId -> { feedId, deviceId, label, stream, frameInterval, pcMap: Map(viewerId -> { pc, candidateQueue: [] }) }
     feeds: new Map(),
     availableDevices: []
   },
 
   // Viewer State
   viewer: {
-    // feedId -> { broadcasterId, feedId, label, pc, stream, candidateQueue: [] }
+    // feedId -> { broadcasterId, feedId, label, pc, stream, requested, candidateQueue: [], lastFrameTime }
     remoteFeeds: new Map(),
     selectedFeedId: null,
-    // feedId -> { recorder, chunks, timerInterval, seconds }
+    activeRenderer: 'none', // 'video' | 'canvas' | 'none'
     recordings: new Map()
   },
 
   savedMediaCount: 0
 };
 
-// DOM Elements
+// DOM References
 const dom = {
   // Navigation & Badges
   badgeStatus: document.getElementById('connection-status-badge'),
+  protocolStatusBadge: document.getElementById('protocol-status-badge'),
   roomLabel: document.getElementById('current-room-label'),
   liveClock: document.getElementById('live-clock'),
   btnOpenSettings: document.getElementById('btn-open-settings'),
@@ -52,9 +54,11 @@ const dom = {
 
   // Viewer Stage & Channels
   onlineCamerasCount: document.getElementById('online-cameras-count'),
+  protocolSelect: document.getElementById('protocol-select'),
   cameraChannelsStrip: document.getElementById('camera-channels-strip'),
   btnRefreshFeeds: document.getElementById('btn-refresh-feeds'),
   mainMonitorVideo: document.getElementById('main-monitor-video'),
+  mainMonitorCanvas: document.getElementById('main-monitor-canvas'),
   mainCameraNameBadge: document.getElementById('main-camera-name-badge'),
   overlayLiveStatus: document.getElementById('overlay-live-status'),
   mainRecIndicator: document.getElementById('main-rec-indicator'),
@@ -95,8 +99,12 @@ const dom = {
   settingHostLabel: document.getElementById('setting-host-label')
 };
 
+// Canvas 2D context for WebSocket rendering
+const canvasCtx = dom.mainMonitorCanvas.getContext('2d');
+const frameImageLoader = new Image();
+
 // ==========================================
-// 1. Clock & Utilities
+// 1. Clock & UI Utilities
 // ==========================================
 function updateClock() {
   const now = new Date();
@@ -142,7 +150,13 @@ function initSocket() {
     dom.webrtcHealthBadge.textContent = 'Disconnected';
   });
 
-  // When a broadcaster joins or updates feeds
+  // HIGH-RELIABILITY WEBSOCKET FRAME RECEIVER
+  socket.on('video-frame', ({ feedId, frame }) => {
+    if (state.role !== 'viewer') return;
+    handleIncomingWebSocketFrame(feedId, frame);
+  });
+
+  // Broadcaster lifecycle
   socket.on('broadcaster-joined', ({ broadcasterId, label, feeds }) => {
     console.log('[Viewer] Broadcaster registered:', label, feeds);
     if (state.role === 'viewer') {
@@ -152,9 +166,8 @@ function initSocket() {
   });
 
   socket.on('broadcaster-updated', ({ broadcasterId, label, feeds }) => {
-    console.log('[Viewer] Broadcaster updated feeds list:', feeds);
+    console.log('[Viewer] Broadcaster feeds updated:', feeds);
     if (state.role === 'viewer') {
-      // Remove any feeds that are no longer in broadcaster's list
       const updatedFeedIds = new Set(feeds.map(f => f.feedId));
       for (const [fId, fData] of state.viewer.remoteFeeds.entries()) {
         if (fData.broadcasterId === broadcasterId && !updatedFeedIds.has(fId)) {
@@ -162,7 +175,6 @@ function initSocket() {
         }
       }
 
-      // Add newly added feeds
       feeds.forEach(f => registerRemoteFeed(broadcasterId, f));
       renderCameraSelectorStrip();
     }
@@ -180,7 +192,7 @@ function initSocket() {
     }
   });
 
-  // Broadcaster receives request to stream a feed to a viewer
+  // WebRTC Signaling
   socket.on('viewer-request-feed', async ({ viewerId, feedId }) => {
     console.log(`[Broadcaster] Viewer ${viewerId} requested feed ${feedId}`);
     if (state.role === 'broadcaster' && state.broadcaster.feeds.has(feedId)) {
@@ -188,23 +200,20 @@ function initSocket() {
     }
   });
 
-  // Viewer receives offer from broadcaster
   socket.on('webrtc-offer', async ({ senderId, feedId, sdp }) => {
-    console.log(`[Viewer] Received WebRTC offer for feed ${feedId}`);
+    console.log(`[Viewer] WebRTC offer for feed ${feedId}`);
     if (state.role === 'viewer') {
       await handleViewerReceiveOffer(senderId, feedId, sdp);
     }
   });
 
-  // Broadcaster receives answer from viewer
   socket.on('webrtc-answer', async ({ senderId, feedId, sdp }) => {
-    console.log(`[Broadcaster] Received WebRTC answer for feed ${feedId}`);
+    console.log(`[Broadcaster] WebRTC answer for feed ${feedId}`);
     if (state.role === 'broadcaster') {
       await handleBroadcasterReceiveAnswer(senderId, feedId, sdp);
     }
   });
 
-  // Both receive ICE Candidates
   socket.on('ice-candidate', async ({ senderId, feedId, candidate }) => {
     await handleIncomingIceCandidate(senderId, feedId, candidate);
   });
@@ -245,7 +254,7 @@ function joinRoom() {
 }
 
 // ==========================================
-// 3. Broadcaster Operations (Source Node)
+// 3. Broadcaster Operations (Camera Source)
 // ==========================================
 
 async function scanCameraDevices() {
@@ -254,7 +263,7 @@ async function scanCameraDevices() {
       const probe = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       probe.getTracks().forEach(t => t.stop());
     } catch (e) {
-      console.warn('Initial camera probe notice:', e.message);
+      console.warn('Initial camera probe:', e.message);
     }
 
     const devices = await navigator.mediaDevices.enumerateDevices();
@@ -308,11 +317,16 @@ async function startCamera(deviceId, customLabel = null) {
       deviceId,
       label: feedLabel,
       stream,
+      frameInterval: null,
       pcMap: new Map() // viewerId -> { pc, candidateQueue: [] }
     };
 
     state.broadcaster.feeds.set(feedId, feedObj);
     renderLocalPreview(feedObj);
+
+    // Start WebSocket frame broadcasting pipeline (25 FPS JPEG stream)
+    startWebSocketFrameEmitter(feedObj);
+
     notifyServerBroadcasterUpdated();
 
     dom.btnStopAllCams.disabled = false;
@@ -323,6 +337,37 @@ async function startCamera(deviceId, customLabel = null) {
     console.error('Failed to start camera:', err);
     alert(`Could not start camera: ${err.message}`);
   }
+}
+
+// WebSocket Frame Streamer: Captures frames and streams to server
+function startWebSocketFrameEmitter(feedObj) {
+  const videoEl = document.createElement('video');
+  videoEl.srcObject = feedObj.stream;
+  videoEl.muted = true;
+  videoEl.playsInline = true;
+  videoEl.play().catch(e => console.log('Broadcaster video play:', e));
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+
+  // Broadcast frames at 25 fps (~40ms interval)
+  feedObj.frameInterval = setInterval(() => {
+    if (!state.socket || !state.socket.connected) return;
+    if (videoEl.videoWidth === 0 || videoEl.videoHeight === 0) return;
+
+    // Scale canvas to balanced transmission size (e.g., max 640x360 for high FPS smoothness)
+    canvas.width = Math.min(640, videoEl.videoWidth);
+    canvas.height = Math.round(canvas.width * (videoEl.videoHeight / videoEl.videoWidth));
+
+    ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+
+    // Emit frame to server
+    state.socket.emit('video-frame', {
+      feedId: feedObj.feedId,
+      frame: dataUrl
+    });
+  }, 40);
 }
 
 async function startAllCameras() {
@@ -347,6 +392,7 @@ async function startAllCameras() {
 
 function stopAllCameras() {
   for (const feed of state.broadcaster.feeds.values()) {
+    if (feed.frameInterval) clearInterval(feed.frameInterval);
     feed.stream.getTracks().forEach(t => t.stop());
     feed.pcMap.forEach(client => {
       if (client.pc) client.pc.close();
@@ -407,6 +453,7 @@ function renderLocalPreview(feed) {
   videoEl.srcObject = feed.stream;
 
   card.querySelector('.btn-stop-single').addEventListener('click', () => {
+    if (feed.frameInterval) clearInterval(feed.frameInterval);
     feed.stream.getTracks().forEach(t => t.stop());
     feed.pcMap.forEach(c => c.pc?.close());
     state.broadcaster.feeds.delete(feed.feedId);
@@ -421,7 +468,7 @@ function renderLocalPreview(feed) {
   });
 }
 
-// Broadcaster sends WebRTC Offer to requesting Viewer
+// Broadcaster sends WebRTC Offer to Viewer
 async function handleBroadcasterSendOffer(viewerId, feedId) {
   const feed = state.broadcaster.feeds.get(feedId);
   if (!feed) return;
@@ -433,7 +480,6 @@ async function handleBroadcasterSendOffer(viewerId, feedId) {
   };
   feed.pcMap.set(viewerId, clientData);
 
-  // Add tracks from broadcaster stream to peer connection
   feed.stream.getTracks().forEach(track => {
     pc.addTrack(track, feed.stream);
   });
@@ -446,10 +492,6 @@ async function handleBroadcasterSendOffer(viewerId, feedId) {
         candidate: event.candidate
       });
     }
-  };
-
-  pc.onconnectionstatechange = () => {
-    console.log(`[Broadcaster] PC state for ${viewerId}:`, pc.connectionState);
   };
 
   const offer = await pc.createOffer();
@@ -469,9 +511,6 @@ async function handleBroadcasterReceiveAnswer(viewerId, feedId, sdp) {
     const pc = clientData.pc;
 
     await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-    console.log(`[Broadcaster] Remote description set for viewer ${viewerId}`);
-
-    // Flush any queued ICE candidates
     for (const cand of clientData.candidateQueue) {
       await pc.addIceCandidate(new RTCIceCandidate(cand));
     }
@@ -492,24 +531,28 @@ function registerRemoteFeed(broadcasterId, feed) {
     label: feed.label,
     pc: null,
     stream: null,
-    candidateQueue: []
+    requested: false,
+    candidateQueue: [],
+    lastFrameTime: 0
   };
 
   state.viewer.remoteFeeds.set(feed.feedId, feedData);
 
-  // If no camera is currently selected, select this one as active!
   if (!state.viewer.selectedFeedId) {
     state.viewer.selectedFeedId = feed.feedId;
   }
 
-  // Request stream from broadcaster
-  requestRemoteFeedStream(feedData);
+  // Request WebRTC stream once
+  if (state.protocolMode !== 'ws') {
+    requestRemoteFeedStream(feedData);
+  }
 }
 
 function requestRemoteFeedStream(feedData) {
-  if (!state.socket || !state.socket.connected) return;
+  if (!state.socket || !state.socket.connected || feedData.requested) return;
 
-  console.log(`[Viewer] Requesting stream for feed ${feedData.feedId}`);
+  feedData.requested = true;
+  console.log(`[Viewer] Requesting WebRTC stream for ${feedData.feedId}`);
   state.socket.emit('request-feed', {
     broadcasterId: feedData.broadcasterId,
     feedId: feedData.feedId
@@ -524,7 +567,6 @@ function removeRemoteFeed(feedId) {
   }
 
   if (state.viewer.selectedFeedId === feedId) {
-    // Select the next available camera if any
     const remainingFeeds = Array.from(state.viewer.remoteFeeds.keys());
     if (remainingFeeds.length > 0) {
       selectActiveCamera(remainingFeeds[0]);
@@ -544,7 +586,6 @@ function clearAllRemoteFeeds() {
   renderEmptyTheater();
 }
 
-// Renders the camera channel buttons at the top of the monitor
 function renderCameraSelectorStrip() {
   const container = dom.cameraChannelsStrip;
   container.innerHTML = '';
@@ -555,19 +596,18 @@ function renderCameraSelectorStrip() {
   if (feeds.length === 0) {
     container.innerHTML = `
       <div class="channel-placeholder">
-        No active camera broadcasts. Open this site on your camera device & click "Broadcast Camera Feeds".
+        No camera broadcasts found. Open the Broadcast tab on your camera device & click "Stream".
       </div>
     `;
     renderEmptyTheater();
     return;
   }
 
-  // If current selected feed is no longer present, pick the first
   if (!state.viewer.selectedFeedId || !state.viewer.remoteFeeds.has(state.viewer.selectedFeedId)) {
     state.viewer.selectedFeedId = feeds[0].feedId;
   }
 
-  feeds.forEach((feed, index) => {
+  feeds.forEach((feed) => {
     const isSelected = feed.feedId === state.viewer.selectedFeedId;
     const btn = document.createElement('button');
     btn.className = `channel-btn ${isSelected ? 'active' : ''}`;
@@ -584,13 +624,20 @@ function renderCameraSelectorStrip() {
     container.appendChild(btn);
   });
 
-  // Make sure the active camera is displaying on the main stage
   updateMainTheaterDisplay();
 }
 
 function selectActiveCamera(feedId) {
   if (!state.viewer.remoteFeeds.has(feedId)) return;
   state.viewer.selectedFeedId = feedId;
+  state.viewer.activeRenderer = 'none';
+
+  // Make sure WebRTC is requested if not done yet
+  const feedData = state.viewer.remoteFeeds.get(feedId);
+  if (feedData && !feedData.requested && state.protocolMode !== 'ws') {
+    requestRemoteFeedStream(feedData);
+  }
+
   renderCameraSelectorStrip();
 }
 
@@ -603,35 +650,83 @@ function updateMainTheaterDisplay() {
 
   const feedData = state.viewer.remoteFeeds.get(feedId);
   dom.currentActiveCamTitle.textContent = feedData.label;
-  dom.currentActiveCamMeta.textContent = `Feed ID: ${feedData.feedId} | Broadcaster: ${feedData.broadcasterId}`;
+  dom.currentActiveCamMeta.textContent = `Feed ID: ${feedData.feedId} | Node: ${feedData.broadcasterId}`;
   dom.mainCameraNameBadge.textContent = feedData.label;
 
   const videoEl = dom.mainMonitorVideo;
 
-  if (feedData.stream) {
+  // If in pure WebSocket mode, hide video and show canvas
+  if (state.protocolMode === 'ws') {
+    videoEl.classList.add('hidden');
+    dom.mainMonitorCanvas.classList.remove('hidden');
+    dom.webrtcHealthBadge.textContent = 'Live (WebSocket TCP)';
+    dom.webrtcHealthBadge.className = 'badge badge-connected';
+    return;
+  }
+
+  // Check if WebRTC video has arrived and is rendering
+  if (feedData.stream && videoEl.videoWidth > 0) {
     if (videoEl.srcObject !== feedData.stream) {
       videoEl.srcObject = feedData.stream;
     }
-    videoEl.muted = true; // Required by browsers for immediate autoplay
-    videoEl.play().catch(e => console.log('Autoplay handled:', e));
+    videoEl.classList.remove('hidden');
+    dom.mainMonitorCanvas.classList.add('hidden');
     dom.videoConnectingOverlay.classList.add('hidden');
-    dom.webrtcHealthBadge.textContent = 'Connected (Low Latency)';
+    dom.webrtcHealthBadge.textContent = 'Live (Direct UDP P2P)';
     dom.webrtcHealthBadge.className = 'badge badge-connected';
+    state.viewer.activeRenderer = 'video';
   } else {
-    // Stream not ready yet, keep waiting splash
-    dom.videoConnectingOverlay.classList.remove('hidden');
-    dom.connectingOverlayText.textContent = `Connecting to ${feedData.label}... Negotiating WebRTC peer connection...`;
-    dom.webrtcHealthBadge.textContent = 'Negotiating WebRTC...';
-    dom.webrtcHealthBadge.className = 'badge badge-info';
-    // Re-request if connection stalled
-    if (!feedData.pc) {
-      requestRemoteFeedStream(feedData);
+    // If WebRTC is still waiting, show connecting splash unless WebSocket frames are active
+    if (state.viewer.activeRenderer !== 'canvas') {
+      dom.videoConnectingOverlay.classList.remove('hidden');
+      dom.connectingOverlayText.textContent = `Connecting to ${feedData.label}... Receiving live stream...`;
+      dom.webrtcHealthBadge.textContent = 'Connecting...';
+      dom.webrtcHealthBadge.className = 'badge badge-info';
     }
   }
 }
 
+// WebSocket Frame Handler: Paints live camera image onto canvas
+function handleIncomingWebSocketFrame(feedId, frameData) {
+  if (state.viewer.selectedFeedId !== feedId) return;
+
+  const feedData = state.viewer.remoteFeeds.get(feedId);
+  if (!feedData) return;
+
+  feedData.lastFrameTime = Date.now();
+
+  // If pure WebRTC is selected and working, ignore WS frame
+  if (state.protocolMode === 'webrtc' && state.viewer.activeRenderer === 'video') {
+    return;
+  }
+
+  frameImageLoader.onload = () => {
+    const canvas = dom.mainMonitorCanvas;
+    if (canvas.width !== frameImageLoader.naturalWidth) {
+      canvas.width = frameImageLoader.naturalWidth;
+      canvas.height = frameImageLoader.naturalHeight;
+    }
+
+    canvasCtx.drawImage(frameImageLoader, 0, 0);
+
+    // If WebRTC is not playing, switch display to canvas
+    if (state.viewer.activeRenderer !== 'video' || state.protocolMode === 'ws') {
+      state.viewer.activeRenderer = 'canvas';
+      dom.mainMonitorVideo.classList.add('hidden');
+      dom.mainMonitorCanvas.classList.remove('hidden');
+      dom.videoConnectingOverlay.classList.add('hidden');
+      dom.webrtcHealthBadge.textContent = 'Live (WebSocket Relay)';
+      dom.webrtcHealthBadge.className = 'badge badge-connected';
+    }
+  };
+
+  frameImageLoader.src = frameData;
+}
+
 function renderEmptyTheater() {
   dom.mainMonitorVideo.srcObject = null;
+  dom.mainMonitorVideo.classList.remove('hidden');
+  dom.mainMonitorCanvas.classList.add('hidden');
   dom.videoConnectingOverlay.classList.remove('hidden');
   dom.connectingOverlayText.textContent = 'No camera currently selected. Start a broadcast from the Broadcast tab to view footage.';
   dom.currentActiveCamTitle.textContent = 'No Active Camera';
@@ -639,6 +734,7 @@ function renderEmptyTheater() {
   dom.mainCameraNameBadge.textContent = 'Offline';
   dom.webrtcHealthBadge.textContent = 'Awaiting Feed';
   dom.webrtcHealthBadge.className = 'badge badge-disconnected';
+  state.viewer.activeRenderer = 'none';
 }
 
 // Viewer receives Offer from Broadcaster
@@ -650,13 +746,21 @@ async function handleViewerReceiveOffer(broadcasterId, feedId, sdp) {
   feedData.pc = pc;
 
   pc.ontrack = (event) => {
-    console.log(`[Viewer] Stream track received for feed ${feedId}:`, event.track.kind);
+    console.log(`[Viewer] WebRTC Stream track received for feed ${feedId}:`, event.track.kind);
     const stream = event.streams[0] || new MediaStream([event.track]);
     feedData.stream = stream;
 
-    // If this feed is the currently selected camera, display it immediately!
     if (state.viewer.selectedFeedId === feedId) {
-      updateMainTheaterDisplay();
+      dom.mainMonitorVideo.srcObject = stream;
+      dom.mainMonitorVideo.muted = true;
+      dom.mainMonitorVideo.play().catch(e => console.log('Video play catch:', e));
+
+      dom.mainMonitorVideo.onloadedmetadata = () => {
+        updateMainTheaterDisplay();
+      };
+      dom.mainMonitorVideo.onplay = () => {
+        updateMainTheaterDisplay();
+      };
     }
   };
 
@@ -671,30 +775,18 @@ async function handleViewerReceiveOffer(broadcasterId, feedId, sdp) {
   };
 
   pc.onconnectionstatechange = () => {
-    console.log(`[Viewer] PC connectionState for ${feedId}:`, pc.connectionState);
-    if (state.viewer.selectedFeedId === feedId) {
-      if (pc.connectionState === 'connected') {
-        dom.webrtcHealthBadge.textContent = 'Live (P2P Direct)';
-        dom.webrtcHealthBadge.className = 'badge badge-connected';
-      } else if (pc.connectionState === 'connecting') {
-        dom.webrtcHealthBadge.textContent = 'Connecting...';
-        dom.webrtcHealthBadge.className = 'badge badge-info';
-      } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-        dom.webrtcHealthBadge.textContent = 'Stream Interrupted';
-        dom.webrtcHealthBadge.className = 'badge badge-disconnected';
-      }
+    console.log(`[Viewer] WebRTC PC state for ${feedId}:`, pc.connectionState);
+    if (state.viewer.selectedFeedId === feedId && pc.connectionState === 'connected') {
+      updateMainTheaterDisplay();
     }
   };
 
   await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-  console.log(`[Viewer] Remote description set for ${feedId}`);
-
-  // Flush queued candidates that arrived early
   for (const cand of feedData.candidateQueue) {
     try {
       await pc.addIceCandidate(new RTCIceCandidate(cand));
     } catch (e) {
-      console.warn('Queued candidate add error:', e);
+      console.warn('Queued candidate error:', e);
     }
   }
   feedData.candidateQueue = [];
@@ -722,13 +814,12 @@ async function handleIncomingIceCandidate(senderId, feedId, candidate) {
   if (!target) return;
 
   if (!target.pc || !target.pc.remoteDescription) {
-    // Queue candidate until setRemoteDescription completes
     target.candidateQueue.push(candidate);
   } else {
     try {
       await target.pc.addIceCandidate(new RTCIceCandidate(candidate));
     } catch (e) {
-      console.warn('Error adding incoming ICE candidate:', e);
+      console.warn('ICE Candidate error:', e);
     }
   }
 }
@@ -738,26 +829,36 @@ async function handleIncomingIceCandidate(senderId, feedId, candidate) {
 // ==========================================
 
 function captureActiveCameraSnapshot() {
-  const videoEl = dom.mainMonitorVideo;
-  if (!videoEl || !videoEl.videoWidth || !state.viewer.selectedFeedId) {
-    alert('Active camera stream is not ready for snapshot.');
+  const feedId = state.viewer.selectedFeedId;
+  if (!feedId) {
+    alert('No active camera selected.');
     return;
   }
 
   const canvas = document.createElement('canvas');
-  canvas.width = videoEl.videoWidth;
-  canvas.height = videoEl.videoHeight;
   const ctx = canvas.getContext('2d');
-  ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+
+  if (state.viewer.activeRenderer === 'video' && dom.mainMonitorVideo.videoWidth > 0) {
+    canvas.width = dom.mainMonitorVideo.videoWidth;
+    canvas.height = dom.mainMonitorVideo.videoHeight;
+    ctx.drawImage(dom.mainMonitorVideo, 0, 0, canvas.width, canvas.height);
+  } else if (dom.mainMonitorCanvas.width > 0) {
+    canvas.width = dom.mainMonitorCanvas.width;
+    canvas.height = dom.mainMonitorCanvas.height;
+    ctx.drawImage(dom.mainMonitorCanvas, 0, 0, canvas.width, canvas.height);
+  } else {
+    alert('Active camera stream not ready yet.');
+    return;
+  }
 
   const now = new Date();
   const dateStr = now.toISOString().replace('T', ' ').substring(0, 19);
   ctx.font = '24px "JetBrains Mono", monospace';
   ctx.fillStyle = '#f59e0b';
-  ctx.fillText(`CAM: ${state.viewer.selectedFeedId.toUpperCase()} | ${dateStr}`, 30, canvas.height - 30);
+  ctx.fillText(`CAM: ${feedId.toUpperCase()} | ${dateStr}`, 30, canvas.height - 30);
 
   const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
-  const filename = `snapshot_${state.viewer.selectedFeedId}_${Date.now()}.jpg`;
+  const filename = `snapshot_${feedId}_${Date.now()}.jpg`;
 
   const a = document.createElement('a');
   a.href = dataUrl;
@@ -779,12 +880,6 @@ function toggleActiveCameraRecording() {
     return;
   }
 
-  const feedData = state.viewer.remoteFeeds.get(feedId);
-  if (!feedData || !feedData.stream) {
-    alert('Active camera stream not ready.');
-    return;
-  }
-
   const recBtn = dom.btnMainRecord;
   const recIndicator = dom.mainRecIndicator;
   const recTimer = dom.mainRecTimer;
@@ -802,12 +897,26 @@ function toggleActiveCameraRecording() {
   } else {
     // START RECORDING
     try {
+      let captureStream = null;
+
+      // Extract stream from video or canvas
+      if (state.viewer.activeRenderer === 'video' && dom.mainMonitorVideo.srcObject) {
+        captureStream = dom.mainMonitorVideo.srcObject;
+      } else if (dom.mainMonitorCanvas.captureStream) {
+        captureStream = dom.mainMonitorCanvas.captureStream(30);
+      }
+
+      if (!captureStream) {
+        alert('Active camera stream not ready for recording.');
+        return;
+      }
+
       const chunks = [];
       const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
         ? 'video/webm;codecs=vp9'
         : 'video/webm';
 
-      const recorder = new MediaRecorder(feedData.stream, { mimeType });
+      const recorder = new MediaRecorder(captureStream, { mimeType });
 
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) chunks.push(e.data);
@@ -850,8 +959,8 @@ function toggleActiveCameraRecording() {
       recBtn.className = 'btn btn-accent';
       recIndicator.classList.add('active');
     } catch (err) {
-      console.error('Failed to start recording:', err);
-      alert('MediaRecorder failed: ' + err.message);
+      console.error('Recording error:', err);
+      alert('MediaRecorder error: ' + err.message);
     }
   }
 }
@@ -912,13 +1021,18 @@ function setupEventListeners() {
   dom.tabViewer.addEventListener('click', () => switchRole('viewer'));
   dom.tabBroadcaster.addEventListener('click', () => switchRole('broadcaster'));
 
+  dom.protocolSelect.addEventListener('change', (e) => {
+    state.protocolMode = e.target.value;
+    dom.protocolStatusBadge.textContent = state.protocolMode.toUpperCase();
+    updateMainTheaterDisplay();
+  });
+
   dom.btnRefreshFeeds.addEventListener('click', () => {
     if (state.socket && state.socket.connected) {
       joinRoom();
     }
   });
 
-  // Main Theater Controls
   dom.btnAudioToggle.addEventListener('click', () => {
     const video = dom.mainMonitorVideo;
     if (video.muted) {
@@ -937,12 +1051,12 @@ function setupEventListeners() {
   dom.btnMainSnapshot.addEventListener('click', captureActiveCameraSnapshot);
   dom.btnMainRecord.addEventListener('click', toggleActiveCameraRecording);
   dom.btnMainFullscreen.addEventListener('click', () => {
-    if (dom.mainMonitorVideo.requestFullscreen) {
-      dom.mainMonitorVideo.requestFullscreen();
+    const target = state.viewer.activeRenderer === 'canvas' ? dom.mainMonitorCanvas : dom.mainMonitorVideo;
+    if (target.requestFullscreen) {
+      target.requestFullscreen();
     }
   });
 
-  // Broadcaster Actions
   dom.btnStartSelectedCam.addEventListener('click', () => {
     const selectedDeviceId = dom.cameraDeviceSelect.value;
     startCamera(selectedDeviceId);
@@ -956,7 +1070,6 @@ function setupEventListeners() {
     stopAllCameras();
   });
 
-  // Settings Modal
   dom.btnOpenSettings.addEventListener('click', () => {
     dom.settingRoomId.value = state.roomId;
     dom.settingRoomPassword.value = state.password;

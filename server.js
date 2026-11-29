@@ -10,7 +10,8 @@ const io = new Server(server, {
   cors: {
     origin: '*',
     methods: ['GET', 'POST']
-  }
+  },
+  maxHttpBufferSize: 1e7 // 10 MB for high-fps binary image frame transfers
 });
 
 const PORT = process.env.PORT || 3000;
@@ -21,7 +22,6 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 // In-memory room management
-// roomId -> { broadcasters: Map(socketId -> { socketId, label, feeds: [] }), viewers: Set(socketId) }
 const rooms = new Map();
 
 function getOrCreateRoom(roomId) {
@@ -48,9 +48,9 @@ io.on('connection', (socket) => {
   let currentRoom = null;
   let userRole = null;
 
-  console.log(`[Socket] New connection: ${socket.id}`);
+  console.log(`[Socket] Connected: ${socket.id}`);
 
-  // Client joins a surveillance room
+  // Client joins a room
   socket.on('join-room', ({ roomId, role, password, clientInfo }, callback) => {
     if (ACCESS_PASSWORD && password !== ACCESS_PASSWORD) {
       if (typeof callback === 'function') {
@@ -66,9 +66,7 @@ io.on('connection', (socket) => {
     const room = getOrCreateRoom(currentRoom);
 
     if (role === 'broadcaster') {
-      // Clean up viewer role if previously joined as viewer
       room.viewers.delete(socket.id);
-
       room.broadcasters.set(socket.id, {
         socketId: socket.id,
         label: clientInfo?.label || 'Camera Host',
@@ -77,7 +75,6 @@ io.on('connection', (socket) => {
 
       console.log(`[Room: ${currentRoom}] Broadcaster registered: ${socket.id} (${clientInfo?.feeds?.length || 0} feeds)`);
 
-      // Notify viewers in the room
       socket.to(currentRoom).emit('broadcaster-joined', {
         broadcasterId: socket.id,
         label: clientInfo?.label || 'Camera Host',
@@ -88,13 +85,11 @@ io.on('connection', (socket) => {
         callback({ success: true });
       }
     } else {
-      // Role is viewer
       room.broadcasters.delete(socket.id);
       room.viewers.add(socket.id);
 
-      console.log(`[Room: ${currentRoom}] Viewer joined: ${socket.id}`);
+      console.log(`[Room: ${currentRoom}] Viewer registered: ${socket.id}`);
 
-      // Collect all active broadcaster feeds
       const activeBroadcasters = [];
       for (const [bId, bData] of room.broadcasters.entries()) {
         activeBroadcasters.push({
@@ -110,14 +105,14 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Broadcaster updates their active feeds
+  // Broadcaster updates active feeds
   socket.on('update-feeds', ({ feeds }) => {
     if (!currentRoom || userRole !== 'broadcaster') return;
     const room = rooms.get(currentRoom);
     if (room && room.broadcasters.has(socket.id)) {
       const bData = room.broadcasters.get(socket.id);
       bData.feeds = feeds;
-      console.log(`[Room: ${currentRoom}] Broadcaster ${socket.id} updated feeds count: ${feeds.length}`);
+      console.log(`[Room: ${currentRoom}] Broadcaster ${socket.id} feeds updated (${feeds.length} feeds)`);
       socket.to(currentRoom).emit('broadcaster-updated', {
         broadcasterId: socket.id,
         label: bData.label,
@@ -126,18 +121,24 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Viewer requests a stream from broadcaster
+  // HIGH-RELIABILITY PROTOCOL: WebSocket Direct Frame Streaming
+  // Bypasses UDP firewall / NAT hairpinning / mDNS loopback issues on localhost
+  socket.on('video-frame', ({ feedId, frame }) => {
+    if (!currentRoom) return;
+    socket.to(currentRoom).emit('video-frame', { feedId, frame });
+  });
+
+  // WebRTC Signaling
   socket.on('request-feed', ({ broadcasterId, feedId }) => {
-    console.log(`[Signaling] Viewer ${socket.id} requested feed ${feedId} from ${broadcasterId}`);
+    console.log(`[Signaling] Request-feed: viewer ${socket.id} -> broadcaster ${broadcasterId} (feed: ${feedId})`);
     io.to(broadcasterId).emit('viewer-request-feed', {
       viewerId: socket.id,
       feedId: feedId
     });
   });
 
-  // WebRTC Offer
   socket.on('webrtc-offer', ({ targetId, feedId, sdp }) => {
-    console.log(`[Signaling] Offer from ${socket.id} to ${targetId} for feed ${feedId}`);
+    console.log(`[Signaling] Relay Offer: ${socket.id} -> ${targetId}`);
     io.to(targetId).emit('webrtc-offer', {
       senderId: socket.id,
       feedId,
@@ -145,9 +146,8 @@ io.on('connection', (socket) => {
     });
   });
 
-  // WebRTC Answer
   socket.on('webrtc-answer', ({ targetId, feedId, sdp }) => {
-    console.log(`[Signaling] Answer from ${socket.id} to ${targetId} for feed ${feedId}`);
+    console.log(`[Signaling] Relay Answer: ${socket.id} -> ${targetId}`);
     io.to(targetId).emit('webrtc-answer', {
       senderId: socket.id,
       feedId,
@@ -155,7 +155,6 @@ io.on('connection', (socket) => {
     });
   });
 
-  // WebRTC ICE Candidate
   socket.on('ice-candidate', ({ targetId, feedId, candidate }) => {
     io.to(targetId).emit('ice-candidate', {
       senderId: socket.id,
@@ -194,6 +193,7 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(` Surveillance Camera Streaming Server Ready`);
   console.log(` Local URL:    http://localhost:${PORT}`);
   console.log(` Port:         ${PORT}`);
+  console.log(` Mode:         Hybrid (UDP WebRTC + TCP WebSocket Relay)`);
   console.log(` Default Pass: ${ACCESS_PASSWORD}`);
   console.log(`====================================================`);
 });
