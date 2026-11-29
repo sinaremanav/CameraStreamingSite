@@ -6,20 +6,29 @@ const cors = require('cors');
 
 const app = express();
 const server = http.createServer(app);
+
+// Enable CORS for all origins (allows separate frontend deployments on Vercel/Netlify)
+app.use(cors({
+  origin: '*',
+  methods: ['GET', 'POST']
+}));
+
 const io = new Server(server, {
   cors: {
     origin: '*',
     methods: ['GET', 'POST']
   },
-  maxHttpBufferSize: 1e7 // 10 MB for high-fps binary image frame transfers
+  maxHttpBufferSize: 1e7 // 10 MB for high-fps video frame relays
 });
 
 const PORT = process.env.PORT || 3000;
 const ACCESS_PASSWORD = process.env.ROOM_PASSWORD || 'cctv123';
 
-app.use(cors());
 app.use(express.json());
-app.use(express.static(path.join(__dirname, 'public')));
+
+// Optionally serve frontend if running together
+const frontendPath = path.join(__dirname, '../frontend');
+app.use(express.static(frontendPath));
 
 // In-memory room management
 const rooms = new Map();
@@ -34,7 +43,7 @@ function getOrCreateRoom(roomId) {
   return rooms.get(roomId);
 }
 
-// Health check endpoint
+// Health check endpoint (for Render / Railway / Uptime monitoring)
 app.get('/health', (req, res) => {
   res.json({
     status: 'online',
@@ -122,7 +131,6 @@ io.on('connection', (socket) => {
   });
 
   // HIGH-RELIABILITY PROTOCOL: WebSocket Direct Frame Streaming
-  // Bypasses UDP firewall / NAT hairpinning / mDNS loopback issues on localhost
   socket.on('video-frame', ({ feedId, frame }) => {
     if (!currentRoom) return;
     socket.to(currentRoom).emit('video-frame', { feedId, frame });
@@ -190,8 +198,7 @@ io.on('connection', (socket) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`====================================================`);
-  console.log(` Surveillance Camera Streaming Server Ready`);
-  console.log(` Local URL:    http://localhost:${PORT}`);
+  console.log(` Surveillance Camera Streaming Backend Ready`);
   console.log(` Port:         ${PORT}`);
   console.log(` Mode:         Hybrid (UDP WebRTC + TCP WebSocket Relay)`);
   console.log(` Default Pass: ${ACCESS_PASSWORD}`);

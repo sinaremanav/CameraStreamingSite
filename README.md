@@ -1,118 +1,94 @@
-# OmniCam Live - Multi-Camera Surveillance & WebRTC Streaming Platform
+# OmniCam Live - Multi-Camera Surveillance & Streaming Platform
 
-A real-time, low-latency multi-camera surveillance and streaming web application built with **Node.js**, **Express**, **Socket.io**, and **WebRTC**.
+A real-time, multi-camera surveillance and streaming platform built with **Node.js**, **Socket.io**, and **WebRTC**.
 
-Turn any laptop, PC with USB webcams, or Raspberry Pi into a live broadcast node, and monitor all your camera feeds remotely from any browser on phone, tablet, or desktop with instant footage recording and snapshots.
-
----
-
-## ✨ Features
-
-- **Multi-Camera USB Detection**: Automatically discovers all video inputs (USB webcams, integrated laptop cameras, external capture cards, virtual cameras) via `navigator.mediaDevices.enumerateDevices()`.
-- **Stream All Cameras Simultaneously**: One-click broadcast for all plugged-in USB cameras at once.
-- **Ultra-Low Latency (< 1s)**: Streams audio and video in real time using WebRTC with public Google STUN fallback (`stun:stun.l.google.com:19302`).
-- **Remote Monitor Dashboard**:
-  - Auto-responsive grid layout (Auto, 1x1 Focus, 2x2 CCTV Grid).
-  - High-res **Snapshot** capture with automated CCTV timestamp watermark.
-  - Live **Footage Recording** using `MediaRecorder` API — saves directly to `.webm` video files on your computer.
-  - Fullscreen support per camera.
-- **PIN / Password Protection**: Rooms are secured with access passwords to prevent unauthorized access.
-- **Cloud-Ready**: Ready for 1-click deployment on **Render**, **Railway**, or any VPS.
+The project is structured into **`frontend/`** and **`backend/`** folders for easy independent cloud deployment (e.g., Frontend on Vercel/Netlify, Backend on Render/Railway) or single-service deployment.
 
 ---
 
-## 🛠️ Architecture
+## 📁 Project Structure
 
 ```
-[ Client Device with USB Webcams ]
-             │
-             │ (1) Browser opens deployed HTTPS site & grants camera access
-             │ (2) WebRTC audio/video tracks generated (getUserMedia)
-             ▼
-[ Cloud Signaling Server (Node.js + Socket.io) ] ── Render / Railway
-             ▲
-             │ (3) Relays WebRTC Offer/Answer/ICE Candidates
-             │
-[ Remote Monitor / Viewer (Phone, Laptop, etc.) ]
-             │
-             └── Watches live feed, captures snapshots, records footage
+CameraStreamingSite/
+├── backend/                       # Node.js Streaming & Signaling Backend
+│   ├── server.js                  # Express + Socket.io server (WebRTC + WebSocket relay)
+│   ├── package.json               # Backend dependencies
+│   └── .env.example               # Backend environment variables
+│
+├── frontend/                      # Standalone Client Dashboard (HTML/CSS/JS)
+│   ├── index.html                 # Surveillance UI (Single Camera Stage + Selector Strip)
+│   ├── style.css                  # CCTV dark security dashboard theme
+│   └── app.js                     # Multi-camera capture, WebRTC/WS streaming, recording
+│
+├── package.json                   # Root convenience runner
+└── README.md                      # Deployment & setup documentation
 ```
-
-> **Important Note on Cloud Deployment & HTTPS**:
-> Browsers enforce security: `navigator.mediaDevices.getUserMedia` **only works over `localhost` or secure `HTTPS`**.
-> When deployed to cloud providers like Render or Railway, you automatically receive a free SSL/HTTPS certificate (`https://your-app.onrender.com`), allowing USB cameras to broadcast from anywhere.
 
 ---
 
-## 🚀 Quick Start (Local Run)
+## 🌐 Cloud Deployment (Zero Private Domains)
 
-1. **Clone or navigate into the folder**:
-   ```bash
-   cd CameraStreamingSite
-   ```
+This codebase contains **no hardcoded private domain names or local IPs**. It dynamically connects to whichever public domain your cloud provider assigns to your service.
 
-2. **Install dependencies**:
+### Option 1: Separate Cloud Deployment (Frontend on Vercel/Netlify + Backend on Render)
+
+#### Step 1: Deploy Backend (Render / Railway)
+1. In your [Render Dashboard](https://dashboard.render.com/), click **New +** → **Web Service**.
+2. Connect your GitHub repository (`CameraStreamingSite`).
+3. Set the following build options:
+   - **Root Directory**: `backend`
+   - **Environment**: `Node`
+   - **Build Command**: `npm install`
+   - **Start Command**: `node server.js`
+4. Render will generate your public HTTPS backend URL (e.g. `https://omnicam-backend.onrender.com`).
+
+#### Step 2: Deploy Frontend (Vercel / Netlify / Cloudflare Pages)
+1. On [Vercel](https://vercel.com/) or [Netlify](https://netlify.com/), click **Add New Project** and connect your repository.
+2. Set the **Root Directory** to `frontend`.
+3. Deploy! You will receive your public HTTPS frontend URL (e.g. `https://omnicam.vercel.app`).
+4. Open your live frontend, click **⚙️ Settings**, and enter your Render backend URL (e.g. `https://omnicam-backend.onrender.com`).
+
+---
+
+### Option 2: Unified 1-Click Deployment (Render / Railway)
+
+If you prefer deploying both frontend and backend as a single service:
+1. In [Render](https://render.com/), create a **Web Service** connected to the root of the repository.
+2. Settings:
+   - **Build Command**: `npm install`
+   - **Start Command**: `npm start`
+3. Render automatically starts the backend, which serves the `frontend/` directory statically on the same public domain.
+
+---
+
+## 💻 Local Development
+
+1. **Install backend dependencies**:
    ```bash
+   cd backend
    npm install
    ```
 
-3. **Start the server**:
+2. **Start the server**:
    ```bash
    npm start
    ```
 
-4. **Open in browser**:
-   Navigate to [http://localhost:3000](http://localhost:3000)
-
----
-
-## 📦 How to Push to GitHub
-
-1. Create a new repository on [GitHub](https://github.com/new) (e.g. `camera-streaming-site`).
-2. In your project terminal, initialize Git and push:
-   ```bash
-   git init
-   git add .
-   git commit -m "feat: Initial commit for multi-camera WebRTC streaming site"
-   git branch -M main
-   git remote add origin https://github.com/<YOUR_GITHUB_USERNAME>/camera-streaming-site.git
-   git push -u origin main
-   ```
-
----
-
-## 🌐 Deploying to the Cloud for Free (Render / Railway)
-
-### Option A: Render (Recommended - Free)
-1. Sign up / Log in to [Render](https://render.com/).
-2. Click **New +** > **Web Service**.
-3. Connect your GitHub repository (`camera-streaming-site`).
-4. Configure:
-   - **Environment**: `Node`
-   - **Build Command**: `npm install`
-   - **Start Command**: `npm start`
-5. Under **Environment Variables**, you can optionally set:
-   - `ROOM_PASSWORD`: `your_secure_password`
-6. Click **Deploy Web Service**. You will get a live public HTTPS URL!
-
-### Option B: Railway
-1. Log in to [Railway](https://railway.app/).
-2. Click **New Project** > **Deploy from GitHub repo**.
-3. Select `camera-streaming-site`. Railway automatically detects Node.js and starts it with HTTPS.
+3. **Open the application**:
+   Open [http://localhost:3000](http://localhost:3000) in your browser.
 
 ---
 
 ## 📹 How to Use
 
-### 1. Broadcast USB Cameras (The Stream Source)
-1. On the PC/device connected to your USB camera(s), open your deployed site (e.g. `https://your-app.onrender.com`).
-2. Click **"Broadcast Camera Feeds (Source Node)"**.
-3. Allow the browser camera/microphone permission prompt.
-4. Select a specific USB camera and click **"Stream Selected Camera"**, or click **"Stream ALL Detected Cameras"**.
-5. The device is now live and broadcasting into your room!
-
-### 2. View & Access Footage (From anywhere in the world)
-1. On your phone, tablet, or another computer, open the same site.
-2. Under **"Monitor Dashboard (Viewer)"**, you will immediately see all live camera feeds.
-3. Click **📸 Snapshot** to download a stamped picture.
-4. Click **🔴 Record** to capture high-definition footage, and click again to save the video file directly to your device.
+1. **Broadcaster (Camera Node)**:
+   - On the device connected to USB webcams, open your deployed website.
+   - Click **"Broadcast Camera Feeds (Source Node)"**.
+   - Grant browser camera permissions.
+   - Click **"Stream Selected Camera"** or **"Stream ALL Detected Cameras"**.
+2. **Viewer (Monitor Dashboard)**:
+   - On any phone, tablet, or PC, open the website.
+   - The primary active camera is displayed on the main stage.
+   - Click any camera from the **Available Cameras Strip** at the top to switch feeds.
+   - Click **📸 Snapshot** to download watermarked photos.
+   - Click **🔴 Record** to capture and download `.webm` surveillance footage.

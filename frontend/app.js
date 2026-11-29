@@ -13,6 +13,7 @@ const RTC_CONFIG = {
 const state = {
   role: 'viewer', // 'viewer' | 'broadcaster'
   protocolMode: 'hybrid', // 'hybrid' | 'ws' | 'webrtc'
+  serverUrl: localStorage.getItem('omnicam_serverUrl') || '',
   roomId: localStorage.getItem('omnicam_roomId') || 'main-hub',
   password: localStorage.getItem('omnicam_password') || 'cctv123',
   hostLabel: localStorage.getItem('omnicam_hostLabel') || 'Device Node 1',
@@ -94,6 +95,7 @@ const dom = {
   settingsModal: document.getElementById('settings-modal'),
   btnCloseSettings: document.getElementById('btn-close-settings'),
   btnSaveSettings: document.getElementById('btn-save-settings'),
+  settingServerUrl: document.getElementById('setting-server-url'),
   settingRoomId: document.getElementById('setting-room-id'),
   settingRoomPassword: document.getElementById('setting-room-password'),
   settingHostLabel: document.getElementById('setting-host-label')
@@ -133,7 +135,13 @@ function initSocket() {
   dom.badgeStatus.className = 'badge badge-disconnected';
   dom.roomLabel.textContent = state.roomId;
 
-  const socket = io();
+  // Determine server endpoint dynamically (zero private domains)
+  const targetServerUrl = state.serverUrl || window.location.origin;
+  console.log('[Socket] Connecting to server at:', targetServerUrl);
+
+  const socket = (state.serverUrl && state.serverUrl !== window.location.origin)
+    ? io(targetServerUrl, { transports: ['websocket', 'polling'] })
+    : io({ transports: ['websocket', 'polling'] });
   state.socket = socket;
 
   socket.on('connect', () => {
@@ -1071,6 +1079,7 @@ function setupEventListeners() {
   });
 
   dom.btnOpenSettings.addEventListener('click', () => {
+    dom.settingServerUrl.value = state.serverUrl || '';
     dom.settingRoomId.value = state.roomId;
     dom.settingRoomPassword.value = state.password;
     dom.settingHostLabel.value = state.hostLabel;
@@ -1082,10 +1091,13 @@ function setupEventListeners() {
   });
 
   dom.btnSaveSettings.addEventListener('click', () => {
+    const prevServerUrl = state.serverUrl;
+    state.serverUrl = dom.settingServerUrl.value.trim();
     state.roomId = dom.settingRoomId.value.trim() || 'main-hub';
     state.password = dom.settingRoomPassword.value.trim();
     state.hostLabel = dom.settingHostLabel.value.trim() || 'Device Node 1';
 
+    localStorage.setItem('omnicam_serverUrl', state.serverUrl);
     localStorage.setItem('omnicam_roomId', state.roomId);
     localStorage.setItem('omnicam_password', state.password);
     localStorage.setItem('omnicam_hostLabel', state.hostLabel);
@@ -1093,7 +1105,9 @@ function setupEventListeners() {
     dom.settingsModal.classList.add('hidden');
     dom.roomLabel.textContent = state.roomId;
 
-    if (state.socket && state.socket.connected) {
+    if (prevServerUrl !== state.serverUrl) {
+      initSocket();
+    } else if (state.socket && state.socket.connected) {
       joinRoom();
     }
   });

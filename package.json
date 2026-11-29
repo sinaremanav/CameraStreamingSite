@@ -1,11 +1,11 @@
 {
   "name": "camera-streaming-site",
   "version": "1.0.0",
-  "description": "Multi-camera USB & device real-time WebRTC streaming and surveillance platform",
-  "main": "server.js",
+  "description": "Multi-camera USB & device real-time WebRTC & WebSocket surveillance platform",
+  "main": "backend/server.js",
   "scripts": {
-    "start": "node server.js",
-    "dev": "node --watch server.js"
+    "start": "node backend/server.js",
+    "dev": "node --watch backend/server.js"
   },
   "keywords": [
     "webrtc",
