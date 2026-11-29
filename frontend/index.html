@@ -108,10 +108,9 @@
         </div>
 
         <div class="ai-settings-group">
-          <label class="auto-snap-label">
-            <input type="checkbox" id="toggle-auto-violation-snapshot" checked>
-            <span>📸 Auto-Log Violations</span>
-          </label>
+          <span class="overlay-chip" style="background: rgba(16, 185, 129, 0.1); border-color: var(--accent-green); color: var(--accent-green);">
+            🛡️ Live Real-Time (0 Snapshots Saved)
+          </span>
         </div>
       </div>
 
@@ -159,8 +158,8 @@
             <button id="btn-audio-toggle" class="btn btn-secondary" title="Toggle Audio (Mute / Unmute)">
               🔇 Unmute
             </button>
-            <button id="btn-main-snapshot" class="btn btn-secondary" title="Capture High-Resolution Photo">
-              📸 Snapshot
+            <button id="btn-toggle-fit" class="btn btn-secondary" title="Toggle Double Size / Fill Mode">
+              🔍 Double / Fit
             </button>
             <button id="btn-main-record" class="btn btn-danger" title="Record Live Footage">
               🔴 Record
@@ -172,14 +171,14 @@
         </div>
       </div>
 
-      <!-- Local Footage & Safety Violation Logs Drawer -->
+      <!-- Local Footage Drawer -->
       <section class="recordings-drawer">
         <div class="drawer-header">
-          <h3>📁 Captured Footage, Snapshots & AI Safety Violations</h3>
-          <span id="recordings-count" class="badge">0 items</span>
+          <h3>📁 Local Video Recordings</h3>
+          <span id="recordings-count" class="badge">0 clips</span>
         </div>
         <div id="recordings-list" class="recordings-list">
-          <p class="no-recordings-msg">Snapshots, recordings, and AI-detected helmet violations will appear here automatically.</p>
+          <p class="no-recordings-msg">Manually recorded video clips will appear here.</p>
         </div>
       </section>
     </section>

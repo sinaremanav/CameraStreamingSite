@@ -43,7 +43,7 @@ const state = {
     session: null,
     loading: false,
     confThreshold: parseFloat(localStorage.getItem('omnicam_confThreshold') || '0.45'),
-    autoCaptureViolations: true,
+    autoCaptureViolations: false, // ZERO SNAPSHOT POLICY: No snapshots captured or saved
     lastViolationLogTime: 0,
     violationCooldownSec: 5,
     isInferring: false,
@@ -99,6 +99,7 @@ const dom = {
 
   // Viewer Action Buttons
   btnAudioToggle: document.getElementById('btn-audio-toggle'),
+  btnToggleFit: document.getElementById('btn-toggle-fit'),
   btnMainSnapshot: document.getElementById('btn-main-snapshot'),
   btnMainRecord: document.getElementById('btn-main-record'),
   btnMainFullscreen: document.getElementById('btn-main-fullscreen'),
@@ -886,48 +887,17 @@ async function handleIncomingIceCandidate(senderId, feedId, candidate) {
 // ==========================================
 
 function captureActiveCameraSnapshot() {
-  const feedId = state.viewer.selectedFeedId;
-  if (!feedId) {
-    alert('No active camera selected.');
-    return;
+  // ZERO SNAPSHOT POLICY: No snapshots captured or downloaded per user requirement
+  console.log('[Snapshot] Capture disabled by zero-snapshot policy.');
+}
+
+function toggleVideoFitMode() {
+  if (!dom.mainVideoWrapper) return;
+  dom.mainVideoWrapper.classList.toggle('fit-contain');
+  const isContain = dom.mainVideoWrapper.classList.contains('fit-contain');
+  if (dom.btnToggleFit) {
+    dom.btnToggleFit.innerHTML = isContain ? '🔍 Fill / Double' : '🔍 Fit Screen';
   }
-
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-
-  if (state.viewer.activeRenderer === 'video' && dom.mainMonitorVideo.videoWidth > 0) {
-    canvas.width = dom.mainMonitorVideo.videoWidth;
-    canvas.height = dom.mainMonitorVideo.videoHeight;
-    ctx.drawImage(dom.mainMonitorVideo, 0, 0, canvas.width, canvas.height);
-  } else if (dom.mainMonitorCanvas.width > 0) {
-    canvas.width = dom.mainMonitorCanvas.width;
-    canvas.height = dom.mainMonitorCanvas.height;
-    ctx.drawImage(dom.mainMonitorCanvas, 0, 0, canvas.width, canvas.height);
-  } else {
-    alert('Active camera stream not ready yet.');
-    return;
-  }
-
-  const now = new Date();
-  const dateStr = now.toISOString().replace('T', ' ').substring(0, 19);
-  ctx.font = '24px "JetBrains Mono", monospace';
-  ctx.fillStyle = '#f59e0b';
-  ctx.fillText(`CAM: ${feedId.toUpperCase()} | ${dateStr}`, 30, canvas.height - 30);
-
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
-  const filename = `snapshot_${feedId}_${Date.now()}.jpg`;
-
-  const a = document.createElement('a');
-  a.href = dataUrl;
-  a.download = filename;
-  a.click();
-
-  addMediaToSessionGallery({
-    type: 'image',
-    url: dataUrl,
-    filename,
-    timestamp: dateStr
-  });
 }
 
 function toggleActiveCameraRecording() {
@@ -1025,8 +995,9 @@ function toggleActiveCameraRecording() {
 const MAX_GALLERY_ITEMS = 6;
 
 function addMediaToSessionGallery({ type, url, filename, timestamp }) {
+  if (type === 'image') return; // ZERO SNAPSHOT POLICY: Never store or capture snapshots
   state.savedMediaCount++;
-  dom.recordingsCount.textContent = `${state.savedMediaCount} items`;
+  dom.recordingsCount.textContent = `${state.savedMediaCount} clips`;
 
   const emptyMsg = dom.recordingsList.querySelector('.no-recordings-msg');
   if (emptyMsg) emptyMsg.remove();
@@ -1345,12 +1316,7 @@ function renderAIDetections(boxes, srcWidth, srcHeight, sourceEl) {
     }
     if (dom.mainVideoWrapper) dom.mainVideoWrapper.classList.add('violation-alert');
 
-    // Auto-Log Violation Snapshot
-    const now = Date.now() / 1000;
-    if (state.ai.autoCaptureViolations && (now - state.ai.lastViolationLogTime) > state.ai.violationCooldownSec) {
-      state.ai.lastViolationLogTime = now;
-      logSafetyViolationSnapshot(sourceEl, helmetCount, violationCount);
-    }
+    // ZERO SNAPSHOT POLICY: No violation snapshot captured or saved
   } else {
     if (dom.statSafetyBadge) {
       dom.statSafetyBadge.textContent = 'SAFE';
@@ -1368,33 +1334,8 @@ function clearAIDetectionOverlay() {
 }
 
 function logSafetyViolationSnapshot(sourceEl, helmets, violations) {
-  const canvas = document.createElement('canvas');
-  canvas.width = sourceEl.videoWidth || sourceEl.width || 640;
-  canvas.height = sourceEl.videoHeight || sourceEl.height || 480;
-  const ctx = canvas.getContext('2d');
-
-  ctx.drawImage(sourceEl, 0, 0, canvas.width, canvas.height);
-
-  const now = new Date();
-  const dateStr = now.toISOString().replace('T', ' ').substring(0, 19);
-
-  // Watermark warning banner
-  ctx.fillStyle = 'rgba(239, 68, 68, 0.85)';
-  ctx.fillRect(0, canvas.height - 40, canvas.width, 40);
-
-  ctx.font = 'bold 16px "JetBrains Mono", monospace';
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText(`⚠️ SAFETY VIOLATION: NO HELMET DETECTED | ${dateStr}`, 20, canvas.height - 15);
-
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
-  const filename = `violation_nohelmet_${Date.now()}.jpg`;
-
-  addMediaToSessionGallery({
-    type: 'image',
-    url: dataUrl,
-    filename,
-    timestamp: `⚠️ Violation (${dateStr.substring(11)})`
-  });
+  // ZERO SNAPSHOT POLICY: Completely disabled per user requirement
+  return;
 }
 
 // ==========================================
@@ -1453,7 +1394,12 @@ function setupEventListeners() {
     }
   });
 
-  dom.btnMainSnapshot.addEventListener('click', captureActiveCameraSnapshot);
+  if (dom.btnMainSnapshot) {
+    dom.btnMainSnapshot.addEventListener('click', captureActiveCameraSnapshot);
+  }
+  if (dom.btnToggleFit) {
+    dom.btnToggleFit.addEventListener('click', toggleVideoFitMode);
+  }
   dom.btnMainRecord.addEventListener('click', toggleActiveCameraRecording);
   dom.btnMainFullscreen.addEventListener('click', () => {
     const target = state.viewer.activeRenderer === 'canvas' ? dom.mainMonitorCanvas : dom.mainMonitorVideo;
